@@ -851,7 +851,9 @@ has err "malformed plugin settings: $main_checkout/.claude/settings.local.json"
 [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
 [ ! -e "$home/.local/state" ] || fail 'created state'
 
-new_case '--plugin reads root local settings from a subfolder and collects MCP names only up to the Git root'
+new_case '--plugin reads root local settings and collects MCP names above the Git root and through HOME'
+work=$home/code/"work ' quoted"
+mkdir -p "$work"
 init_project_repo
 project_root=$work
 mkdir -p "$project_root/.claude" "$project_root/sub/leaf"
@@ -860,13 +862,14 @@ printf '%s\n' '{"mcpServers":{"example-root":{}}}' >"$project_root/.mcp.json"
 printf '%s\n' '{"mcpServers":{"example-middle":{},"example-root":{}}}' >"$project_root/sub/.mcp.json"
 printf '%s\n' '{"mcpServers":{"example-start":{}}}' >"$project_root/sub/leaf/.mcp.json"
 printf '%s\n' '{"mcpServers":{"example-outside":{}}}' >"$case_dir/.mcp.json"
+printf '%s\n' '{"mcpServers":{"example-home":{}}}' >"$home/.mcp.json"
 work=$project_root/sub/leaf
 start --plugin posthog@claude-plugins-official
 expect_rc 0
 expect_plugin_start_argv '
     .enabledPlugins["example-root@market"] = false
     | .enabledPlugins["posthog@claude-plugins-official"] = true
-    | .disabledMcpjsonServers = ["example-middle","example-root","example-start"]' \
+    | .disabledMcpjsonServers = ["example-home","example-middle","example-outside","example-root","example-start"]' \
     'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
 
 new_case '--plugin outside Git collects parent MCP names and keeps the start-folder local settings'
