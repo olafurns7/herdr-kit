@@ -1,8 +1,9 @@
 #!/bin/sh
 # Start one same-host Claude root lead, bound to one immutable adopt generation.
-# --plugin NAME (repeatable) sets enabledPlugins NAME true in --settings and,
-# like --mcp, drops --strict-mcp-config (a plugin's MCP server does not load
-# under it), so the lead loads every user, project and enabled plugin MCP server.
+# --plugin NAME (repeatable) sets enabledPlugins NAME true in --settings and
+# drops --strict-mcp-config (a plugin's MCP server does not load under it).
+# Plugin mode disables unrequested project plugins, project .mcp.json servers
+# and a fixed plugin list; other account-level user plugins cannot be inspected.
 set -u
 
 usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]'
@@ -469,6 +470,37 @@ case $compact_window in
     *) [ "${#compact_window}" -le 7 ] && [ "$compact_window" -ge 100000 ] && [ "$compact_window" -le 1000000 ] || compact_window= ;;
 esac
 [ -n "$compact_window" ] || die "HERDR_LEAD_COMPACT_WINDOW must be an integer from 100000 to 1000000 (got '${HERDR_LEAD_COMPACT_WINDOW-}')"
+claude_settings='{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":'"$compact_window"',"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}'
+if [ -n "$plugins" ]; then
+    project_plugins='{}'
+    # Step 3 changes the pane cwd to this physical worktree before Claude starts.
+    for settings_file in "$worktree/.claude/settings.json" "$worktree/.claude/settings.local.json"; do
+        [ -e "$settings_file" ] || continue
+        project_off=$(jq -cse '
+            if length != 1 or (.[0] | type) != "object" then error("expected one settings object") else .[0] end
+            | .enabledPlugins // {}
+            | if type != "object" then error("expected enabledPlugins object") else . end
+            | with_entries(select(.value == true) | .value = false)' "$settings_file" 2>/dev/null) ||
+            die "malformed plugin settings: $settings_file"
+        project_plugins=$(printf '%s\n' "$project_plugins" | jq -c --argjson off "$project_off" '. + $off') ||
+            die 'merge project plugin settings'
+    done
+    disabled_servers='[]'
+    mcp_file=$worktree/.mcp.json
+    if [ -e "$mcp_file" ]; then
+        disabled_servers=$(jq -cse '
+            if length != 1 or (.[0] | type) != "object" then error("expected one MCP object") else .[0] end
+            | .mcpServers // {}
+            | if type != "object" then error("expected mcpServers object") else keys end' "$mcp_file" 2>/dev/null) ||
+            die "malformed project MCP config: $mcp_file"
+    fi
+    claude_settings=$(printf '%s\n' "$claude_settings" | jq -c --arg plugins "$plugins" \
+        --argjson off "$project_plugins" --argjson disabled "$disabled_servers" '
+        .enabledPlugins += ({"slack@slack":false} + $off)
+        | reduce ($plugins | split("\n")[] | select(length > 0)) as $plugin (. ; .enabledPlugins[$plugin] = true)
+        | . + {enableAllProjectMcpServers:false,enabledMcpjsonServers:[],disabledMcpjsonServers:$disabled}') ||
+        die 'render plugin settings'
+fi
 # --resume needs the account that holds its session; --account alone pins a fresh start to an account with quota.
 if [ -n "$resume" ]; then
     [ "$resume" != null ] && [ -n "$account" ] || die '--resume needs a nonempty SID (not null) and --account NAME'
@@ -594,20 +626,8 @@ mv -n -- "$tmp" "$mcp_config" && [ ! -e "$tmp" ] || fail 'generation config exis
 tmp=
 
 step_line 6 'start Claude and answer development-channel dialog'
-claude_plugins='"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false'
-# Each --plugin NAME turns a listed key true in place, else adds it once.
-plugin_rest=$plugins
-while [ -n "$plugin_rest" ]; do
-    plugin=${plugin_rest%%"$nl"*}
-    plugin_rest=${plugin_rest#*"$nl"}
-    case $claude_plugins in
-        *"\"$plugin\":true"*) ;;
-        *"\"$plugin\":false"*) claude_plugins=${claude_plugins%%"\"$plugin\":false"*}"\"$plugin\":true"${claude_plugins#*"\"$plugin\":false"} ;;
-        *) claude_plugins=$claude_plugins",\"$plugin\":true" ;;
-    esac
-done
 set -- --model "$model" --effort "$effort" --dangerously-skip-permissions \
-    --settings '{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":'"$compact_window"',"disableClaudeAiConnectors":true,"enabledPlugins":{'"$claude_plugins"'}}' \
+    --settings "$claude_settings" \
     --add-dir "$worktree"
 # Bare deny rules remove unused schemas; an opt-out matches one tool name literally.
 for tool in Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup; do

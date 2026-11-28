@@ -336,7 +336,9 @@ expect_start_argv() {
     diff -u "$case_dir/expected-start-argv" "$case_dir/start-argv" || fail 'agent start argv differs'
 }
 expect_plugin_start_argv() {
-    expected_settings=$(default_lead_settings | jq -c "$1")
+    expected_settings=$(default_lead_settings | jq -c '
+        .enabledPlugins["slack@slack"] = false
+        | . + {enableAllProjectMcpServers:false,enabledMcpjsonServers:[],disabledMcpjsonServers:[]}' | jq -c "$1")
     shift
     expect_start_argv "$@"
 }
@@ -783,6 +785,54 @@ start --plugin posthog@claude-plugins-official
 expect_rc 0
 expect_plugin_start_argv '.enabledPlugins["posthog@claude-plugins-official"] = true' \
     'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+project_plugin_files() {
+    mkdir -p "$work/.claude"
+    printf '%s\n' '{"enabledPlugins":{"planetscale@planetscale":true,"posthog@claude-plugins-official":true}}' >"$work/.claude/settings.json"
+    printf '%s\n' '{"enabledPlugins":{"example-local@market":true,"posthog@claude-plugins-official":false}}' >"$work/.claude/settings.local.json"
+    printf '%s\n' '{"mcpServers":{"example-docs":{"command":"example-docs"},"example-data":{"command":"example-data"}}}' >"$work/.mcp.json"
+}
+
+new_case '--plugin disables unrequested project and fixed plugins and project MCP servers in the start worktree'
+project_plugin_files
+start --plugin posthog@claude-plugins-official
+expect_rc 0
+expect_plugin_start_argv '
+    .enabledPlugins["planetscale@planetscale"] = false
+    | .enabledPlugins["example-local@market"] = false
+    | .enabledPlugins["posthog@claude-plugins-official"] = true
+    | .disabledMcpjsonServers = ["example-data","example-docs"]' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case 'default argv stays byte-identical with project plugins and MCP servers present'
+project_plugin_files
+start
+expect_rc 0
+expect_start_argv 'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' --strict-mcp-config
+
+new_case '--plugin can explicitly enable the fixed user-scope Slack plugin'
+start --plugin slack@slack
+expect_rc 0
+expect_plugin_start_argv '.enabledPlugins["slack@slack"] = true' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+for command in start move; do
+    for config in .claude/settings.json .claude/settings.local.json .mcp.json; do
+        for malformed in '{' '{} {}' '[]'; do
+            new_case "$command refuses malformed $config before adoption or start"
+            mkdir -p "$work/.claude"
+            printf '%s\n' "$malformed" >"$work/$config"
+            run "$command" 42 wA:p1 --worktree "$work" --plugin posthog@claude-plugins-official
+            expect_rc 2
+            case $config in
+                .mcp.json) has err "malformed project MCP config: $work/$config" ;;
+                *) has err "malformed plugin settings: $work/$config" ;;
+            esac
+            [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+            [ ! -e "$home/.local/state" ] || fail 'created state'
+        done
+    done
+done
 
 new_case '--plugin adds an unlisted key once, including a repeat'
 start --plugin new-plugin@market --plugin new-plugin@market
