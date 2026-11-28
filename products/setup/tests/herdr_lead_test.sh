@@ -296,6 +296,7 @@ EOF
     DIALOG_SCREEN= STOP_IGNORED= NO_HANDOVER= ACKS= AGENTS_AFTER_WAIT= CALLER_HOST=
     PROMPT_RESULT= PROMPT_VISIBLE= WAIT_RESULTS= GET_STATUSES= ENTER_DELAYS= PROCESS= EXIT_MODAL= DIALOG_TALL=
     LEAD_CODE_MODE= EXPECT_CODE_MODE= COMPACT_WINDOW= CONSENT= DELIVERIES= SIGNAL_IN_CHECK= CLOSE_FAIL= ROOT_LAST= QUIET=
+    expected_settings=
     printf 'case: %s\n' "$name"
 }
 run() {
@@ -315,6 +316,9 @@ expect_rc() { [ "$rc" = "$1" ] || fail "exit $rc, expected $1: $(cat "$case_dir/
 has() { grep -F -- "$2" "$case_dir/$1" >/dev/null || fail "$1 missing $2: $(cat "$case_dir/$1")"; }
 lacks() { if grep -F -- "$2" "$case_dir/$1" >/dev/null; then fail "$1 unexpectedly contains $2"; fi; }
 start() { run start 42 wA:p1 --worktree "$work" "$@"; }
+default_lead_settings() {
+    printf '%s\n' '{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":250000,"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}'
+}
 expect_start_argv() {
     denied=$1 strict=$2
     shift 2
@@ -322,7 +326,7 @@ expect_start_argv() {
         printf '%s\n' agent start orch-example --kind claude --pane wA:p1 --timeout 90000 --
         [ $# -eq 0 ] || printf '%s\n' "$@"
         printf '%s\n' --model claude-opus-5-5 --effort high --dangerously-skip-permissions \
-            --settings '{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":250000,"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}' \
+            --settings "${expected_settings:-$(default_lead_settings)}" \
             --add-dir "$work"
         for denied_tool in $denied; do printf '%s\n' --disallowedTools "$denied_tool"; done
         [ -z "$strict" ] || printf '%s\n' "$strict"
@@ -330,6 +334,11 @@ expect_start_argv() {
             --dangerously-load-development-channels server:taskr
     } >"$case_dir/expected-start-argv"
     diff -u "$case_dir/expected-start-argv" "$case_dir/start-argv" || fail 'agent start argv differs'
+}
+expect_plugin_start_argv() {
+    expected_settings=$(default_lead_settings | jq -c "$1")
+    shift
+    expect_start_argv "$@"
 }
 
 for command in start move; do
@@ -768,6 +777,53 @@ new_case '--mcp keeps user MCP loading without changing denied tools or the chan
 start --mcp
 expect_rc 0
 expect_start_argv 'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case '--plugin turns a listed key true in place and drops strict loading'
+start --plugin posthog@claude-plugins-official
+expect_rc 0
+expect_plugin_start_argv '.enabledPlugins["posthog@claude-plugins-official"] = true' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case '--plugin adds an unlisted key once, including a repeat'
+start --plugin new-plugin@market --plugin new-plugin@market
+expect_rc 0
+expect_plugin_start_argv '.enabledPlugins["new-plugin@market"] = true' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case '--plugin composes multiple names and repeats with MCP, tools, jobs, account and resume'
+start --plugin posthog@claude-plugins-official --mcp --allow-tool Agent --jobs \
+    --plugin slack@claude-plugins-official --plugin posthog@claude-plugins-official \
+    --account example --resume 'sid with spaces'
+expect_rc 0
+expect_plugin_start_argv '.enabledPlugins["posthog@claude-plugins-official"] = true | .enabledPlugins["slack@claude-plugins-official"] = true' \
+    'Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' '' --account example --resume 'sid with spaces'
+config=$home/.local/state/herdr-orch/lead-push/42/taskr-mcp-7.json
+jq -e '.mcpServers | keys == ["taskr","taskr-jobs"]' "$config" >/dev/null || fail 'plugin lost taskr servers'
+
+new_case '--plugin accepts the name charset and 200-character limit'
+long_plugin=$(printf '%0200d' 0)
+start --plugin 'Example_1.2@market:part' --plugin "$long_plugin"
+expect_rc 0
+expect_plugin_start_argv ".enabledPlugins[\"Example_1.2@market:part\"] = true | .enabledPlugins[\"$long_plugin\"] = true" \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+for command in start move; do
+    for bad_plugin in '' '-plugin' '--print' 'a b' 'a/b' 'a,b' 'a;b' 'a"b' 'a*b' 'a}b' "$(printf 'caf\303\251')" 'a
+b' "$(printf '%0201d' 0)"; do
+        new_case "$command refuses invalid --plugin NAME before any calls or state"
+        run "$command" 42 wA:p1 --worktree "$work" --plugin "$bad_plugin"
+        expect_rc 2
+        has err '--plugin NAME'
+        [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+        [ ! -e "$home/.local/state" ] || fail 'created state'
+    done
+    new_case "$command refuses --plugin without NAME before any calls or state"
+    run "$command" 42 wA:p1 --worktree "$work" --plugin
+    expect_rc 2
+    has err '--plugin needs NAME'
+    [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+    [ ! -e "$home/.local/state" ] || fail 'created state'
+done
 
 # Each opt-out removes exactly one deny pair; repeated flags compose.
 for allowed in Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup; do
@@ -1315,6 +1371,15 @@ CAMPAIGN=$moved_campaign AGENTS=$old_lead
 move --mcp --allow-tool ScheduleWakeup --allow-tool ListAgents --no-handover
 expect_rc 0
 expect_start_argv 'Agent Workflow SendFeedback ReportFindings' ''
+
+new_case 'move carries repeated plugins into the new generation'
+CAMPAIGN=$moved_campaign AGENTS=$old_lead
+move --plugin posthog@claude-plugins-official --plugin new-plugin@market \
+    --plugin new-plugin@market --no-handover
+expect_rc 0
+expect_plugin_start_argv '.enabledPlugins["posthog@claude-plugins-official"] = true | .enabledPlugins["new-plugin@market"] = true' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+has calls 'herdr|pane|send-keys|wA:p1|esc|ctrl+c|ctrl+c'
 
 new_case 'move asks for a handover, stops the predecessor, then starts'
 CAMPAIGN=$moved_campaign AGENTS=$old_lead
