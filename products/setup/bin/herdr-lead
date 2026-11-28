@@ -3,12 +3,15 @@
 # --plugin NAME (repeatable) sets enabledPlugins NAME true in --settings and
 # drops --strict-mcp-config (a plugin's MCP server does not load under it).
 # Plugin mode disables unrequested project plugins, servers in .mcp.json files
-# from the start folder up to /, and a fixed plugin list. User- and local-scope
-# MCP servers in the account's own config, and other user-scope plugins, are not
-# seen and may still load.
+# from the start folder up to /, and a fixed plugin list.
+# --mcp-server NAME (repeatable, only with --plugin and without --mcp) keeps a
+# collected project server on; it still needs its own sign-in in the account.
+# User- and local-scope MCP servers in the account's own config, and other
+# user-scope plugins, are not seen and may still load.
 set -u
 
-usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]'
+usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--mcp-server NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--mcp-server NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]
+--mcp-server NAME requires --plugin, refuses --mcp, and keeps a collected project server on; it still needs its own sign-in in the account.'
 root= pane= gen= mcp_config= agent= lease=unknown check_task= step=0
 event= check_state= check_closed=
 tmp= adopt_err= lock= lock_owner= guard= log_file= log_buf=
@@ -406,12 +409,22 @@ case $command in start | move) ;; *) die "$usage" ;; esac
 pane=$1
 shift
 identifier "$pane" || die 'invalid PANE'
-worktree= lane=opus-high resume= account= account_override= predecessor= prompt_file= no_handover= jobs=false mcp= allow_tools= plugins=
+worktree= lane=opus-high resume= account= account_override= predecessor= prompt_file= no_handover= jobs=false mcp= allow_tools= plugins= mcp_servers=
 nl='
 '
 while [ $# -gt 0 ]; do
     if [ "$1" = --jobs ]; then jobs=true; shift; continue; fi
     if [ "$1" = --mcp ]; then mcp=1; shift; continue; fi
+    if [ "$1" = --mcp-server ]; then
+        [ $# -ge 2 ] || die '--mcp-server needs NAME'
+        case $2 in
+            '' | -* | *[!A-Za-z0-9_.@:-]*) die "--mcp-server NAME '$2' must be 1-200 characters of A-Za-z0-9_.@:- and not start with -" ;;
+        esac
+        [ "${#2}" -le 200 ] || die '--mcp-server NAME is longer than 200 characters'
+        mcp_servers=$mcp_servers$2$nl
+        shift 2
+        continue
+    fi
     if [ "$1" = --plugin ]; then
         [ $# -ge 2 ] || die '--plugin needs NAME'
         case $2 in
@@ -453,6 +466,10 @@ while [ $# -gt 0 ]; do
     esac
     shift 2
 done
+[ -z "$mcp_servers" ] || {
+    [ -n "$plugins" ] || die '--mcp-server requires --plugin'
+    [ -z "$mcp" ] || die '--mcp-server cannot be used with --mcp'
+}
 step_line 1 'preconditions (no mutation)'
 herdr_bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || die 'resolve launcher directory'
 . "$herdr_bin_dir/herdr-lanes.sh"
@@ -514,11 +531,19 @@ if [ -n "$plugins" ]; then
         mcp_dir=${mcp_dir%/*}
         [ -n "$mcp_dir" ] || mcp_dir=/
     done
+    enabled_servers='[]'
+    if [ -n "$mcp_servers" ]; then
+        enabled_servers=$(jq -cn --arg servers "$mcp_servers" '$servers | split("\n") | map(select(length > 0)) | unique') ||
+            die 'render enabled project MCP server names'
+        unknown_servers=$(printf '%s\n' "$enabled_servers" | jq -r --argjson collected "$disabled_servers" '. - $collected | join(", ")') ||
+            die 'check project MCP server names'
+        [ -z "$unknown_servers" ] || die "unknown --mcp-server NAME: $unknown_servers"
+    fi
     claude_settings=$(printf '%s\n' "$claude_settings" | jq -c --arg plugins "$plugins" \
-        --argjson off "$project_plugins" --argjson disabled "$disabled_servers" '
+        --argjson off "$project_plugins" --argjson disabled "$disabled_servers" --argjson enabled "$enabled_servers" '
         .enabledPlugins += ({"slack@slack":false} + $off)
         | reduce ($plugins | split("\n")[] | select(length > 0)) as $plugin (. ; .enabledPlugins[$plugin] = true)
-        | . + {enableAllProjectMcpServers:false,enabledMcpjsonServers:[],disabledMcpjsonServers:$disabled}') ||
+        | . + {enableAllProjectMcpServers:false,enabledMcpjsonServers:$enabled,disabledMcpjsonServers:($disabled - $enabled)}') ||
         die 'render plugin settings'
 fi
 # --resume needs the account that holds its session; --account alone pins a fresh start to an account with quota.
