@@ -1,8 +1,14 @@
 #!/bin/sh
 # Start one same-host Claude root lead, bound to one immutable adopt generation.
+# --plugin NAME (repeatable) sets enabledPlugins NAME true in --settings and
+# drops --strict-mcp-config (a plugin's MCP server does not load under it).
+# Plugin mode disables unrequested project plugins, servers in .mcp.json files
+# from the start folder up to /, and a fixed plugin list. User- and local-scope
+# MCP servers in the account's own config, and other user-scope plugins, are not
+# seen and may still load.
 set -u
 
-usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]'
+usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]'
 root= pane= gen= mcp_config= agent= lease=unknown check_task= step=0
 event= check_state= check_closed=
 tmp= adopt_err= lock= lock_owner= guard= log_file= log_buf=
@@ -400,12 +406,22 @@ case $command in start | move) ;; *) die "$usage" ;; esac
 pane=$1
 shift
 identifier "$pane" || die 'invalid PANE'
-worktree= lane=opus-high resume= account= account_override= predecessor= prompt_file= no_handover= jobs=false mcp= allow_tools=
+worktree= lane=opus-high resume= account= account_override= predecessor= prompt_file= no_handover= jobs=false mcp= allow_tools= plugins=
 nl='
 '
 while [ $# -gt 0 ]; do
     if [ "$1" = --jobs ]; then jobs=true; shift; continue; fi
     if [ "$1" = --mcp ]; then mcp=1; shift; continue; fi
+    if [ "$1" = --plugin ]; then
+        [ $# -ge 2 ] || die '--plugin needs NAME'
+        case $2 in
+            '' | -* | *[!A-Za-z0-9_.@:-]*) die "--plugin NAME '$2' must be 1-200 characters of A-Za-z0-9_.@:- and not start with -" ;;
+        esac
+        [ "${#2}" -le 200 ] || die '--plugin NAME is longer than 200 characters'
+        plugins=$plugins$2$nl
+        shift 2
+        continue
+    fi
     if [ "$1" = --allow-tool ]; then
         [ $# -ge 2 ] || die '--allow-tool needs NAME'
         case $2 in
@@ -456,6 +472,55 @@ case $compact_window in
     *) [ "${#compact_window}" -le 7 ] && [ "$compact_window" -ge 100000 ] && [ "$compact_window" -le 1000000 ] || compact_window= ;;
 esac
 [ -n "$compact_window" ] || die "HERDR_LEAD_COMPACT_WINDOW must be an integer from 100000 to 1000000 (got '${HERDR_LEAD_COMPACT_WINDOW-}')"
+claude_settings='{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":'"$compact_window"',"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}'
+if [ -n "$plugins" ]; then
+    project_plugins='{}'
+    local_root=$worktree
+    # Claude's root local settings live in the main checkout, even in a worktree.
+    # Git is optional: a failed lookup leaves only the start-folder local copy.
+    if git_root=$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null) &&
+        common_dir=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+        git_dir=$(git -C "$worktree" rev-parse --path-format=absolute --git-dir 2>/dev/null); then
+        if [ "$git_dir" = "$common_dir" ]; then local_root=$git_root
+        else local_root=${common_dir%/*}; fi
+    fi
+    # Step 3 changes the pane cwd to this physical worktree before Claude starts.
+    for settings_file in "$worktree/.claude/settings.json" "$worktree/.claude/settings.local.json" \
+        "$local_root/.claude/settings.local.json"; do
+        [ -e "$settings_file" ] || continue
+        project_off=$(jq -cse '
+            if length != 1 or (.[0] | type) != "object" then error("expected one settings object") else .[0] end
+            | .enabledPlugins // {}
+            | if type != "object" then error("expected enabledPlugins object") else . end
+            | with_entries(select(.value == true) | .value = false)' "$settings_file" 2>/dev/null) ||
+            die "malformed plugin settings: $settings_file"
+        project_plugins=$(printf '%s\n' "$project_plugins" | jq -c --argjson off "$project_off" '. + $off') ||
+            die 'merge project plugin settings'
+    done
+    disabled_servers='[]'
+    mcp_dir=$worktree
+    while :; do
+        mcp_file=$mcp_dir/.mcp.json
+        if [ -e "$mcp_file" ]; then
+            server_names=$(jq -cse '
+                if length != 1 or (.[0] | type) != "object" then error("expected one MCP object") else .[0] end
+                | .mcpServers // {}
+                | if type != "object" then error("expected mcpServers object") else keys end' "$mcp_file" 2>/dev/null) ||
+                die "malformed project MCP config: $mcp_file"
+            disabled_servers=$(printf '%s\n' "$disabled_servers" | jq -c --argjson names "$server_names" '. + $names | unique') ||
+                die 'merge project MCP server names'
+        fi
+        [ "$mcp_dir" != / ] || break
+        mcp_dir=${mcp_dir%/*}
+        [ -n "$mcp_dir" ] || mcp_dir=/
+    done
+    claude_settings=$(printf '%s\n' "$claude_settings" | jq -c --arg plugins "$plugins" \
+        --argjson off "$project_plugins" --argjson disabled "$disabled_servers" '
+        .enabledPlugins += ({"slack@slack":false} + $off)
+        | reduce ($plugins | split("\n")[] | select(length > 0)) as $plugin (. ; .enabledPlugins[$plugin] = true)
+        | . + {enableAllProjectMcpServers:false,enabledMcpjsonServers:[],disabledMcpjsonServers:$disabled}') ||
+        die 'render plugin settings'
+fi
 # --resume needs the account that holds its session; --account alone pins a fresh start to an account with quota.
 if [ -n "$resume" ]; then
     [ "$resume" != null ] && [ -n "$account" ] || die '--resume needs a nonempty SID (not null) and --account NAME'
@@ -582,13 +647,13 @@ tmp=
 
 step_line 6 'start Claude and answer development-channel dialog'
 set -- --model "$model" --effort "$effort" --dangerously-skip-permissions \
-    --settings '{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":'"$compact_window"',"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}' \
+    --settings "$claude_settings" \
     --add-dir "$worktree"
 # Bare deny rules remove unused schemas; an opt-out matches one tool name literally.
 for tool in Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup; do
     case $allow_tools in *"$nl$tool$nl"*) ;; *) set -- "$@" --disallowedTools "$tool" ;; esac
 done
-[ -n "$mcp" ] || set -- "$@" --strict-mcp-config
+[ -n "$mcp$plugins" ] || set -- "$@" --strict-mcp-config
 # The channel is the taskr server in this explicit config, so strict loading keeps it.
 set -- "$@" --mcp-config "$mcp_config" --dangerously-load-development-channels server:taskr
 [ -z "$resume" ] || set -- --resume "$resume" "$@"
