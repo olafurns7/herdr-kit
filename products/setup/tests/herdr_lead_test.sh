@@ -816,9 +816,78 @@ expect_rc 0
 expect_plugin_start_argv '.enabledPlugins["slack@slack"] = true' \
     'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
 
+init_project_repo() {
+    git -c init.defaultBranch=main init --quiet "$work"
+    git -C "$work" -c user.name='Example Author' -c user.email=author@example.com \
+        commit --quiet --allow-empty -m 'test fixture'
+}
+
+new_case '--plugin reads main-checkout local settings as well as the Git worktree copy'
+init_project_repo
+main_checkout=$work
+work=$case_dir/"linked work ' quoted"
+git -C "$main_checkout" worktree add --quiet -b example-linked "$work"
+mkdir -p "$main_checkout/.claude" "$work/.claude"
+printf '%s\n' '{"enabledPlugins":{"example-main@market":true}}' >"$main_checkout/.claude/settings.local.json"
+printf '%s\n' '{"enabledPlugins":{"example-folder@market":true}}' >"$work/.claude/settings.local.json"
+start --plugin posthog@claude-plugins-official
+expect_rc 0
+expect_plugin_start_argv '
+    .enabledPlugins["example-folder@market"] = false
+    | .enabledPlugins["example-main@market"] = false
+    | .enabledPlugins["posthog@claude-plugins-official"] = true' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case '--plugin rejects malformed main-checkout local settings before adoption'
+init_project_repo
+main_checkout=$work
+work=$case_dir/linked
+git -C "$main_checkout" worktree add --quiet -b example-linked "$work"
+mkdir -p "$main_checkout/.claude"
+printf '%s\n' '{"enabledPlugins":[]}' >"$main_checkout/.claude/settings.local.json"
+start --plugin posthog@claude-plugins-official
+expect_rc 2
+has err "malformed plugin settings: $main_checkout/.claude/settings.local.json"
+[ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+[ ! -e "$home/.local/state" ] || fail 'created state'
+
+new_case '--plugin reads root local settings from a subfolder and collects MCP names only up to the Git root'
+init_project_repo
+project_root=$work
+mkdir -p "$project_root/.claude" "$project_root/sub/leaf"
+printf '%s\n' '{"enabledPlugins":{"example-root@market":true}}' >"$project_root/.claude/settings.local.json"
+printf '%s\n' '{"mcpServers":{"example-root":{}}}' >"$project_root/.mcp.json"
+printf '%s\n' '{"mcpServers":{"example-middle":{},"example-root":{}}}' >"$project_root/sub/.mcp.json"
+printf '%s\n' '{"mcpServers":{"example-start":{}}}' >"$project_root/sub/leaf/.mcp.json"
+printf '%s\n' '{"mcpServers":{"example-outside":{}}}' >"$case_dir/.mcp.json"
+work=$project_root/sub/leaf
+start --plugin posthog@claude-plugins-official
+expect_rc 0
+expect_plugin_start_argv '
+    .enabledPlugins["example-root@market"] = false
+    | .enabledPlugins["posthog@claude-plugins-official"] = true
+    | .disabledMcpjsonServers = ["example-middle","example-root","example-start"]' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case '--plugin outside Git collects parent MCP names and keeps the start-folder local settings'
+mkdir -p "$work/.claude"
+printf '%s\n' '{"enabledPlugins":{"example-folder@market":true}}' >"$work/.claude/settings.local.json"
+printf '%s\n' '{"mcpServers":{"example-parent":{}}}' >"$case_dir/.mcp.json"
+start --plugin posthog@claude-plugins-official
+expect_rc 0
+expect_plugin_start_argv '
+    .enabledPlugins["example-folder@market"] = false
+    | .enabledPlugins["posthog@claude-plugins-official"] = true
+    | .disabledMcpjsonServers = ["example-parent"]' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
 for command in start move; do
     for config in .claude/settings.json .claude/settings.local.json .mcp.json; do
-        for malformed in '{' '{} {}' '[]'; do
+        case $config in
+            .mcp.json) malformed_field='{"mcpServers":[]}' ;;
+            *) malformed_field='{"enabledPlugins":[]}' ;;
+        esac
+        for malformed in '{' '{} {}' '[]' "$malformed_field"; do
             new_case "$command refuses malformed $config before adoption or start"
             mkdir -p "$work/.claude"
             printf '%s\n' "$malformed" >"$work/$config"

@@ -3,7 +3,8 @@
 # --plugin NAME (repeatable) sets enabledPlugins NAME true in --settings and
 # drops --strict-mcp-config (a plugin's MCP server does not load under it).
 # Plugin mode disables unrequested project plugins, project .mcp.json servers
-# and a fixed plugin list; other account-level user plugins cannot be inspected.
+# and a fixed plugin list. User- and local-scope MCP servers in the account's
+# own config, and other user-scope plugins, are not seen and may still load.
 set -u
 
 usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]'
@@ -473,8 +474,19 @@ esac
 claude_settings='{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":'"$compact_window"',"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}'
 if [ -n "$plugins" ]; then
     project_plugins='{}'
+    local_root=$worktree repo_root=/
+    # Claude's root local settings live in the main checkout, even in a worktree.
+    # Git is optional: a failed lookup leaves only the start-folder local copy.
+    if git_root=$(git -C "$worktree" rev-parse --show-toplevel 2>/dev/null) &&
+        common_dir=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) &&
+        git_dir=$(git -C "$worktree" rev-parse --path-format=absolute --git-dir 2>/dev/null); then
+        repo_root=$git_root
+        if [ "$git_dir" = "$common_dir" ]; then local_root=$repo_root
+        else local_root=${common_dir%/*}; fi
+    fi
     # Step 3 changes the pane cwd to this physical worktree before Claude starts.
-    for settings_file in "$worktree/.claude/settings.json" "$worktree/.claude/settings.local.json"; do
+    for settings_file in "$worktree/.claude/settings.json" "$worktree/.claude/settings.local.json" \
+        "$local_root/.claude/settings.local.json"; do
         [ -e "$settings_file" ] || continue
         project_off=$(jq -cse '
             if length != 1 or (.[0] | type) != "object" then error("expected one settings object") else .[0] end
@@ -486,14 +498,22 @@ if [ -n "$plugins" ]; then
             die 'merge project plugin settings'
     done
     disabled_servers='[]'
-    mcp_file=$worktree/.mcp.json
-    if [ -e "$mcp_file" ]; then
-        disabled_servers=$(jq -cse '
-            if length != 1 or (.[0] | type) != "object" then error("expected one MCP object") else .[0] end
-            | .mcpServers // {}
-            | if type != "object" then error("expected mcpServers object") else keys end' "$mcp_file" 2>/dev/null) ||
-            die "malformed project MCP config: $mcp_file"
-    fi
+    mcp_dir=$worktree
+    while :; do
+        mcp_file=$mcp_dir/.mcp.json
+        if [ -e "$mcp_file" ]; then
+            server_names=$(jq -cse '
+                if length != 1 or (.[0] | type) != "object" then error("expected one MCP object") else .[0] end
+                | .mcpServers // {}
+                | if type != "object" then error("expected mcpServers object") else keys end' "$mcp_file" 2>/dev/null) ||
+                die "malformed project MCP config: $mcp_file"
+            disabled_servers=$(printf '%s\n' "$disabled_servers" | jq -c --argjson names "$server_names" '. + $names | unique') ||
+                die 'merge project MCP server names'
+        fi
+        [ "$mcp_dir" != "$repo_root" ] && [ "$mcp_dir" != / ] || break
+        mcp_dir=${mcp_dir%/*}
+        [ -n "$mcp_dir" ] || mcp_dir=/
+    done
     claude_settings=$(printf '%s\n' "$claude_settings" | jq -c --arg plugins "$plugins" \
         --argjson off "$project_plugins" --argjson disabled "$disabled_servers" '
         .enabledPlugins += ({"slack@slack":false} + $off)
