@@ -793,6 +793,91 @@ project_plugin_files() {
     printf '%s\n' '{"mcpServers":{"example-docs":{"command":"example-docs"},"example-data":{"command":"example-data"}}}' >"$work/.mcp.json"
 }
 
+moved_campaign='{"root":{"id":42,"name":"example","role":"orchestrator","status":"open","pane_id":"wA:p1"}}'
+old_lead='{"result":{"agents":[{"name":"orch-example","pane_id":"wA:p1","agent_session":{"value":"s1"}}]}}'
+move() { run move 42 wA:p1 --worktree "$work" "$@"; }
+
+for command in start move; do
+    for servers in one two parent; do
+        new_case "$command --mcp-server enables $servers requested names and disables the rest"
+        project_plugin_files
+        set -- --plugin posthog@claude-plugins-official --mcp-server example-docs
+        enabled='["example-docs"]'
+        disabled='["example-data"]'
+        case $servers in
+            two)
+                set -- "$@" --mcp-server example-data --mcp-server example-docs
+                enabled='["example-data","example-docs"]'
+                disabled='[]' ;;
+            parent)
+                printf '%s\n' '{"mcpServers":{"example-parent":{},"example-other":{}}}' >"$case_dir/.mcp.json"
+                set -- --mcp-server example-parent --plugin posthog@claude-plugins-official
+                enabled='["example-parent"]'
+                disabled='["example-data","example-docs","example-other"]' ;;
+        esac
+        if [ "$command" = move ]; then
+            CAMPAIGN=$moved_campaign AGENTS=$old_lead
+            set -- "$@" --no-handover
+        fi
+        run "$command" 42 wA:p1 --worktree "$work" "$@"
+        expect_rc 0
+        expect_plugin_start_argv "
+            .enabledPlugins[\"planetscale@planetscale\"] = false
+            | .enabledPlugins[\"example-local@market\"] = false
+            | .enabledPlugins[\"posthog@claude-plugins-official\"] = true
+            | .enabledMcpjsonServers = $enabled
+            | .disabledMcpjsonServers = $disabled" \
+            'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+    done
+
+    new_case "$command refuses an unknown --mcp-server before any calls or state"
+    project_plugin_files
+    run "$command" 42 wA:p1 --worktree "$work" --plugin posthog@claude-plugins-official \
+        --mcp-server example-docs --mcp-server example-missing
+    expect_rc 2
+    has err 'unknown --mcp-server NAME: example-missing'
+    [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+    [ ! -e "$home/.local/state" ] || fail 'created state'
+
+    new_case "$command refuses --mcp-server without --plugin before any calls or state"
+    run "$command" 42 wA:p1 --worktree "$work" --mcp-server example-docs
+    expect_rc 2
+    has err '--mcp-server requires --plugin'
+    [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+    [ ! -e "$home/.local/state" ] || fail 'created state'
+
+    new_case "$command refuses --mcp-server with --mcp before any calls or state"
+    run "$command" 42 wA:p1 --worktree "$work" --mcp --mcp-server example-docs --plugin posthog@claude-plugins-official
+    expect_rc 2
+    has err '--mcp-server cannot be used with --mcp'
+    [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+    [ ! -e "$home/.local/state" ] || fail 'created state'
+
+    for bad_server in '' '-server' '--print' 'a b' 'a/b' 'a,b' 'a;b' 'a"b' 'a*b' 'a}b' "$(printf 'caf\303\251')" 'a
+b' "$(printf '%0201d' 0)"; do
+        new_case "$command refuses invalid --mcp-server NAME before any calls or state"
+        run "$command" 42 wA:p1 --worktree "$work" --plugin posthog@claude-plugins-official --mcp-server "$bad_server"
+        expect_rc 2
+        has err '--mcp-server NAME'
+        [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+        [ ! -e "$home/.local/state" ] || fail 'created state'
+    done
+    new_case "$command refuses --mcp-server without NAME before any calls or state"
+    run "$command" 42 wA:p1 --worktree "$work" --plugin posthog@claude-plugins-official --mcp-server
+    expect_rc 2
+    has err '--mcp-server needs NAME'
+    [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+    [ ! -e "$home/.local/state" ] || fail 'created state'
+done
+
+new_case '--mcp-server accepts the name charset and 200-character limit'
+long_server=$(printf '%0200d' 0)
+jq -cn --arg name "$long_server" '{mcpServers:{"Example_1.2@market:part":{},($name):{}}}' >"$work/.mcp.json"
+start --plugin posthog@claude-plugins-official --mcp-server 'Example_1.2@market:part' --mcp-server "$long_server"
+expect_rc 0
+expect_plugin_start_argv ".enabledPlugins[\"posthog@claude-plugins-official\"] = true | .enabledMcpjsonServers = [\"$long_server\",\"Example_1.2@market:part\"]" \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
 new_case '--plugin disables unrequested project and fixed plugins and project MCP servers in the start worktree'
 project_plugin_files
 start --plugin posthog@claude-plugins-official
@@ -1434,10 +1519,6 @@ for mode in unreceived unacked wrong-generation earlier-receipt later-old-genera
     [ "$mode" = wrong-holder ] || [ "$(grep -c 'delivery|ls' "$case_dir/calls")" = 10 ] || fail 'check deadline is not 360 s'
 done
 
-moved_campaign='{"root":{"id":42,"name":"example","role":"orchestrator","status":"open","pane_id":"wA:p1"}}'
-old_lead='{"result":{"agents":[{"name":"orch-example","pane_id":"wA:p1","agent_session":{"value":"s1"}}]}}'
-move() { run move 42 wA:p1 --worktree "$work" "$@"; }
-
 new_case 'move --lane starts the successor on a hub-only lane'
 CAMPAIGN=$moved_campaign AGENTS=$old_lead
 mkdir -p "$home/.config/herdr-fleet"
@@ -1500,6 +1581,20 @@ move --plugin posthog@claude-plugins-official --plugin new-plugin@market \
     --plugin new-plugin@market --no-handover
 expect_rc 0
 expect_plugin_start_argv '.enabledPlugins["posthog@claude-plugins-official"] = true | .enabledPlugins["new-plugin@market"] = true' \
+    'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+has calls 'herdr|pane|send-keys|wA:p1|esc|ctrl+c|ctrl+c'
+
+new_case 'move carries selected project MCP servers through the predecessor stop'
+CAMPAIGN=$moved_campaign AGENTS=$old_lead
+project_plugin_files
+move --plugin posthog@claude-plugins-official --mcp-server example-docs --no-handover
+expect_rc 0
+expect_plugin_start_argv '
+    .enabledPlugins["planetscale@planetscale"] = false
+    | .enabledPlugins["example-local@market"] = false
+    | .enabledPlugins["posthog@claude-plugins-official"] = true
+    | .enabledMcpjsonServers = ["example-docs"]
+    | .disabledMcpjsonServers = ["example-data"]' \
     'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
 has calls 'herdr|pane|send-keys|wA:p1|esc|ctrl+c|ctrl+c'
 
