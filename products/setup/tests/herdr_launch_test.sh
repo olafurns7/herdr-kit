@@ -134,6 +134,10 @@ printf '%s\n' "$line" >>"$STUB_CALLS"
 [ "${STUB_FAIL:-}" != "taskr $1 ${2:-}" ] || exit 1
 case $1 in
     --json) case "$2 $3" in
+        'asks --owner')
+            [ "${4:-}" = --all ] || exit 1
+            [ "${STUB_FAIL:-}" != 'taskr asks' ] || exit 1
+            printf '%s\n' "${STUB_ASKS:-}" ;;
         'status --tree') cat "$STUB_CALLER" ;;
         'doc ls')
             [ "${STUB_FAIL:-}" != 'taskr doc ls' ] || exit 1
@@ -291,7 +295,20 @@ claude_settings() {
     printf '%s' "{\"agentPushNotifEnabled\":false,\"autoMemoryEnabled\":false,\"promptSuggestionEnabled\":false,\"awaySummaryEnabled\":false,\"autoCompactEnabled\":true,\"idleCompaction\":false,\"disableBundledSkills\":true,\"syncClaudeAiSkills\":false,\"disableClaudeAiConnectors\":true,\"enabledPlugins\":{\"posthog@claude-plugins-official\":false,\"cc-plugin-you-should-know@builtin\":false,\"slack@claude-plugins-official\":false,\"stripe@claude-plugins-official\":false,\"cc-plugin-easel@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}$lean_skills}"
 }
 pscale_write=mcp__planetscale__planetscale_execute_write_query
-default_mcp_denies="|--disallowedTools|$pscale_write|--disallowedTools|mcp__cloudflare-api__execute"
+default_mcp_denies=
+for default_deny in "$pscale_write" \
+    mcp__planetscale__planetscale_update_billing_email \
+    mcp__planetscale__planetscale_update_payment_method \
+    mcp__planetscale__planetscale_start_insights_agent_run \
+    mcp__planetscale__planetscale_update_insights_agent_schedule \
+    mcp__planetscale__planetscale_cancel_insights_agent_run \
+    mcp__planetscale__planetscale_submit_insights_agent_run_feedback \
+    mcp__planetscale__planetscale_submit_feedback \
+    mcp__planetscale__planetscale_ask_question \
+    mcp__cloudflare-api__execute
+do
+    default_mcp_denies="$default_mcp_denies|--disallowedTools|$default_deny"
+done
 # claude_flags EFFORT [MODEL] [orch] [mcp|mcp-writes] [DENY]; DENY is the
 # caller's "|--disallowedTools|NAME" text.
 claude_flags() {
@@ -2368,26 +2385,35 @@ for deny_case in plain rs push mcp; do
             "|$deny_flags$deny_tail")"
 done
 
-new_case 'rs- lane denies exact tool names from the default operator file' researcher
+new_case 'rs- lane denies literal names and globs from the default operator file' researcher
 mkdir -p "$home/.config/herdr-fleet"
-printf '%s\n' '# local write tools' '  mcp__example-admin__save_record # comment' '' \
+printf '%s\n' '# local write tools' '  mcp__example-admin__save_record # comment' '' 'mcp__example_write_only__*' \
     >"$home/.config/herdr-fleet/mcp-write-deny"
-printf '%s' 'mcp__example_flags__update_flag' >>"$home/.config/herdr-fleet/mcp-write-deny"
+printf '%s' 'mcp__*__update_flag' >>"$home/.config/herdr-fleet/mcp-write-deny"
+: >"$work/mcp__example_write_only__update_flag"
 run_launch sh "$launch_sh" --deny-tool Edit opus-medium rs-facts "$brief" "$report" 42
 expect_rc 0
 expect_calls "$(tab_calls rs-facts)" \
     "$(tail_calls rs-facts researcher wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" \
-        "|$(claude_flags medium '' '' mcp '|--disallowedTools|mcp__example-admin__save_record|--disallowedTools|mcp__example_flags__update_flag|--disallowedTools|Edit')")"
+        "|$(claude_flags medium '' '' mcp '|--disallowedTools|mcp__example-admin__save_record|--disallowedTools|mcp__example_write_only__*|--disallowedTools|mcp__*__update_flag|--disallowedTools|Edit')")"
 
 new_case 'malformed MCP write deny file is refused before registration' researcher
-printf '%s\n' 'mcp__example__save_record' 'mcp__example__*' >"$case_dir/write deny"
+printf '%s\n' 'mcp__example__save_record' 'mcp__example__?' >"$case_dir/write deny"
 run_launch HERDR_MCP_WRITE_DENY="$case_dir/write deny" sh "$launch_sh" opus-medium rs-facts "$brief" "$report" 42
 expect_rc 2
 expect_err 'invalid or unreadable MCP write deny file'
 expect_no_calls
 
+new_case 'dangling default MCP deny file is refused before registration' researcher
+mkdir -p "$home/.config/herdr-fleet"
+ln -s "$case_dir/missing" "$home/.config/herdr-fleet/mcp-write-deny"
+run_launch sh "$launch_sh" opus-medium rs-facts "$brief" "$report" 42
+expect_rc 2
+expect_err 'cannot read MCP write deny file'
+expect_no_calls
+
 new_case 'strict lane ignores the operator MCP write deny file'
-printf '%s\n' 'mcp__example__*' >"$case_dir/write deny"
+printf '%s\n' 'mcp__example__?' >"$case_dir/write deny"
 run_launch HERDR_MCP_WRITE_DENY="$case_dir/write deny" sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
 expect_calls "$(tab_calls impl-cart)" \
@@ -2395,13 +2421,30 @@ expect_calls "$(tab_calls impl-cart)" \
 
 new_case 'rs- --mcp-writes removes defaults and records the ask while keeping caller denies' researcher
 printf '%s\n' 'mcp__example__save_record' >"$case_dir/write deny"
-run_launch HERDR_MCP_WRITE_DENY="$case_dir/write deny" sh "$launch_sh" \
+answered_ask='{"id":123,"kind":"ask","data":{"owner":true},"answered_by":124}'
+run_launch STUB_ASKS="$answered_ask" HERDR_MCP_WRITE_DENY="$case_dir/write deny" sh "$launch_sh" \
     --mcp-writes 123 --deny-tool Edit opus-medium rs-facts "$brief" "$report" 42
 expect_rc 0
 expect_out 'task=2468 launch=3579 tab=wA:t7 pane=wA:p7 account=default mcp_writes=123'
 grep -Fx 'taskr|set|2468|mcp_writes=123' "$case_dir/calls" >/dev/null || fail 'missing MCP ask ref'
 grep -Fx "herdr|agent|start|rs-facts|--kind|claude|--pane|wA:p7|--timeout|90000|--|$(claude_flags medium '' '' mcp-writes '|--disallowedTools|Edit')" \
     "$case_dir/calls" >/dev/null || fail 'authorized launch argv differs'
+
+for ask_case in missing worker unanswered withdrawn invalid unavailable; do
+    new_case "rs- --mcp-writes refuses a $ask_case owner ask lookup before registration" researcher
+    ask_row= ask_error='owner ask not found'
+    case $ask_case in
+        worker) ask_row='{"id":123,"kind":"ask","data":{"owner":false},"answered_by":124}' ;;
+        unanswered) ask_row='{"id":123,"kind":"ask","data":{"owner":true}}'; ask_error='owner ask is unanswered' ;;
+        withdrawn) ask_row='{"id":123,"kind":"ask","data":{"owner":true},"answered_by":124,"withdrawn":true}'; ask_error='owner ask was withdrawn' ;;
+        invalid) ask_row='{'; ask_error='invalid owner asks response' ;;
+        unavailable) STUB_FAIL='taskr asks'; ask_error='could not read owner asks' ;;
+    esac
+    run_launch STUB_ASKS="$ask_row" sh "$launch_sh" --mcp-writes 123 opus-medium rs-facts "$brief" "$report" 42
+    expect_rc 2
+    expect_err "--mcp-writes 123: $ask_error"
+    expect_calls 'taskr|--json|asks|--owner|--all'
+done
 
 # Each refusal exits 2 before any herdr or taskr call.
 deny_refusal() {

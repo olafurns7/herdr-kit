@@ -101,18 +101,40 @@ nl='
 '
 # Keep the defaults and file format in sync with herdr-lead.
 mcp_write_denies() {
-    printf '%s\n' mcp__planetscale__planetscale_execute_write_query mcp__cloudflare-api__execute
+    printf '%s\n' \
+        mcp__planetscale__planetscale_execute_write_query \
+        mcp__planetscale__planetscale_update_billing_email \
+        mcp__planetscale__planetscale_update_payment_method \
+        mcp__planetscale__planetscale_start_insights_agent_run \
+        mcp__planetscale__planetscale_update_insights_agent_schedule \
+        mcp__planetscale__planetscale_cancel_insights_agent_run \
+        mcp__planetscale__planetscale_submit_insights_agent_run_feedback \
+        mcp__planetscale__planetscale_submit_feedback \
+        mcp__planetscale__planetscale_ask_question \
+        mcp__cloudflare-api__execute
     deny_file=${HERDR_MCP_WRITE_DENY:-$HOME/.config/herdr-fleet/mcp-write-deny}
-    if [ -z "${HERDR_MCP_WRITE_DENY:-}" ] && [ ! -e "$deny_file" ]; then
+    if [ -z "${HERDR_MCP_WRITE_DENY:-}" ] && [ ! -e "$deny_file" ] && [ ! -L "$deny_file" ]; then
         return
     fi
     [ -f "$deny_file" ] && [ -r "$deny_file" ] || die "cannot read MCP write deny file: $deny_file"
     LC_ALL=C awk '
         { sub(/#.*/, ""); sub(/^[[:blank:]]+/, ""); sub(/[[:space:]]+$/, "") }
         /^$/ { next }
-        !/^mcp__[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+$/ { exit 2 }
+        !/^mcp__[A-Za-z0-9_.*-]+__[A-Za-z0-9_.*-]+$/ { exit 2 }
         { print }
     ' <"$deny_file" || die "invalid or unreadable MCP write deny file: $deny_file"
+}
+
+verify_mcp_writes() {
+    asks=$("$@" --json asks --owner --all) || die "--mcp-writes $mcp_writes: could not read owner asks"
+    reason=$(printf '%s\n' "$asks" | jq -rs --arg id "$mcp_writes" '
+        map(select(type == "object" and (.id | tostring) == $id and .kind == "ask" and .data.owner == true))[0]
+        | if . == null then "owner ask not found"
+          elif .withdrawn == true then "owner ask was withdrawn"
+          elif (.answered_by | type) != "number" or .answered_by <= 0 then "owner ask is unanswered"
+          else "" end
+    ') || die "--mcp-writes $mcp_writes: invalid owner asks response"
+    [ -z "$reason" ] || die "--mcp-writes $mcp_writes: $reason"
 }
 
 claude_settings() {
@@ -677,6 +699,8 @@ if [ "$kind" = claude ]; then
         [ -z "$mcp_writes" ] || die '--mcp-writes requires a non-strict Claude launch'
     elif [ -z "$mcp_writes" ]; then
         write_denies=$(mcp_write_denies) || exit 2
+    elif [ -z "$reserved_task" ]; then
+        verify_mcp_writes taskr
     fi
 fi
 pin_check "$lane" "$name"
@@ -925,6 +949,7 @@ if [ -n "$reserved_task" ]; then
         reserved_context="$reserved_context && export TASKR_DB=$reserved_db"
     fi
     taskr() { "$reserved_cli" "$@"; }
+    [ -z "$mcp_writes" ] || verify_mcp_writes taskr
     reserved_server() {
         # herdr0 checks the hc core before any hc call and exits 3 without one.
         [ "${HERDR_KIT_BACKEND:-}" != hc ] || return 0
