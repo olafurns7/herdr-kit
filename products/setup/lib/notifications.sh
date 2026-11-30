@@ -8,24 +8,45 @@ repair_claude_session_hooks() (
         fi
     done <"$keep_list" >"$work_dir/kept-targets"
 
+    : >"$work_dir/claude-settings-targets"
+    : >"$work_dir/claude-session-commands"
     for config in "$home_dir/.claude" "$home_dir"/.local/share/codator/claude/*/native; do
         settings=$config/settings.json
-        [ -f "$settings" ] || continue
-        resolves_inside_home "${settings#"$home_dir"/}" || continue
+        if [ ! -L "$settings" ] && [ -f "$settings" ] && resolves_inside_home "${settings#"$home_dir"/}"; then
+            printf '%s\n' "$inside_path" >>"$work_dir/claude-settings-targets"
+        fi
+        if [ -f "$config/hooks/herdr-agent-state.sh" ]; then
+            printf "bash '%s/hooks/herdr-agent-state.sh' session\n" "$config" "$home_physical${config#"$home_dir"}" \
+                >>"$work_dir/claude-session-commands"
+        fi
+    done
+
+    for config in "$home_dir/.claude" "$home_dir"/.local/share/codator/claude/*/native; do
+        settings=$config/settings.json
+        [ -L "$settings" ] || [ -f "$settings" ] || continue
+        if ! resolves_inside_home "${settings#"$home_dir"/}"; then
+            printf 'WARN: skipping SessionStart repair for %s (settings path leaves HOME or cannot be resolved)\n' "$settings" >&2
+            continue
+        fi
         # The placement resolver leaves inside_path at the physical regular file.
         target=$inside_path
+        if [ -L "$settings" ] && ! grep -Fxq -e "$target" "$work_dir/claude-settings-targets"; then
+            printf 'WARN: skipping SessionStart repair for %s (symlink target is not a scanned Claude settings file)\n' "$settings" >&2
+            continue
+        fi
+        # Normal placement can stage its template, while this repair owns edits to the legacy settings.
+        if [ "$config" = "$home_dir/.claude" ] && grep -Fq 'herdr-agent-state.sh' "$target"; then
+            : >"$work_dir/claude-settings-repair-protected"
+        fi
         grep -Fxq -e "$target" "$work_dir/kept-targets" && continue
         grep -Fq 'herdr-agent-state.sh' "$target" || continue
         if ! command -v jq >/dev/null 2>&1; then
             printf 'WARN: jq is required to repair duplicate SessionStart hooks in %s\n' "$target" >&2
             continue
         fi
-        preferred=
-        if [ -f "$config/hooks/herdr-agent-state.sh" ]; then
-            preferred="bash '$config/hooks/herdr-agent-state.sh' session"
-        fi
         staged=$work_dir/claude-session-repair.json
-        if ! jq -s --arg home "$home_dir" --arg physical "$home_physical" --arg preferred "$preferred" '
+        if ! jq -s --arg home "$home_dir" --arg physical "$home_physical" \
+            --rawfile installed "$work_dir/claude-session-commands" '
             def legacy:
                 type == "object" and .type == "command" and (.command | type == "string")
                 and (.command as $command | any($home, $physical;
@@ -35,9 +56,9 @@ repair_claude_session_hooks() (
             def hook_group: type == "object" and (.hooks | type == "array");
             def identity($group): [($group | del(.hooks)), del(.command)];
             def dedupe:
+                ($installed | split("\n")) as $commands |
                 [.[] | select(hook_group) as $group | $group.hooks[] |
-                    select(legacy and .command == $preferred) |
-                    {key: identity($group), hook: .}] as $local |
+                    select(legacy) | {key: identity($group), hook: .}] as $hooks |
                 reduce .[] as $group ({seen: [], groups: []};
                     if ($group | hook_group) then
                         .current = [] |
@@ -45,8 +66,14 @@ repair_claude_session_hooks() (
                             if ($hook | legacy) then
                                 ($hook | identity($group)) as $key |
                                 if any(.seen[]; . == $key) then . else
+                                    [$hooks[] | select(.key == $key) | .hook] as $matches |
+                                    (if ($matches | length) == 1 then $hook else
+                                        first($matches[] | .command as $command |
+                                            select(any($commands[]; . == $command))) //
+                                            error("no registered herdr-agent-state.sh script exists for a duplicate group")
+                                    end) as $survivor |
                                     .seen += [$key] |
-                                    .current += [first($local[] | select(.key == $key) | .hook) // $hook]
+                                    .current += [$survivor]
                                 end
                             else .current += [$hook] end) |
                         .current as $kept |
@@ -57,7 +84,7 @@ repair_claude_session_hooks() (
             select(type == "object" and (.hooks | type == "object") and (.hooks.SessionStart | type == "array")) |
             . as $original | .hooks.SessionStart |= dedupe | select(. != $original)
         ' "$target" >"$staged"; then
-            printf 'WARN: could not read SessionStart hooks in %s\n' "$target" >&2
+            printf 'WARN: left SessionStart hooks unchanged in %s\n' "$target" >&2
         elif [ -s "$staged" ]; then
             # Reuse atomic placement without recording this user-owned settings file.
             if replace_file "$staged" "$target" 0600; then

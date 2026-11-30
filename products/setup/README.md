@@ -249,6 +249,27 @@ updates. Escaped metadata directories are ignored without reading or writing
 outside HOME. An interrupted run can be rerun: equal files are recognized and
 recorded, while differing unrecorded files still require a manual merge.
 
+On `--fleet` or `--notifications`, the installer repairs duplicate legacy
+Claude `SessionStart` hooks in `~/.claude/settings.json` and in existing
+`~/.local/share/codator/claude/*/native/settings.json` files. It matches the
+exact form `bash '<HOME>/<Claude config dir>/hooks/herdr-agent-state.sh' session`
+with an absolute path to one of these Claude config directories. For each
+set with the same matcher and options, it retains the first registration
+whose script exists. Other hooks stay in order.
+
+The repair updates an affected file in place and preserves its mode. A
+`settings.json` symlink is followed only when its target is another scanned
+Claude home's settings file. The installer warns and skips an unresolved
+path, a target outside HOME or outside the scanned settings files, a
+malformed JSON candidate, or duplicates with no existing script. It also
+warns and skips the repair if jq is unavailable. Add the settings path
+relative to HOME to the keep list to opt out, including when homes share it.
+The repair leaves the install record alone. Normal placement can stage
+a settings sidecar for the default home.
+
+Reinstalling Herdr's Claude integration per home can add the duplicates again.
+The next `--fleet` run repairs them.
+
 ## Private policy and lanes
 
 The existing `~/.agents/skills/herdr-fleet/local.md` stays private and untouched.

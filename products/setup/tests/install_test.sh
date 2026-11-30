@@ -607,37 +607,104 @@ exec /bin/cp "$@"
         settings = config / 'settings.json'
         repaired = json.loads(settings.read_text())
         assert repaired == {**original, 'hooks': {**original['hooks'], 'SessionStart': [
-            first, session_group(config), {**mixed, 'hooks': last['hooks']}, last, other_matcher]}}
+            first, legacy[0], {**mixed, 'hooks': last['hooks']}, last, other_matcher]}}
     assert default_settings.stat().st_mode & 0o777 == 0o600
     before = {config: (config / 'settings.json').read_bytes() for config in claude_homes}
     run(h, '--fleet')
     assert all((config / 'settings.json').read_bytes() == data for config, data in before.items())
 
-    for shared in ('directory', 'settings', 'kept settings', 'outside settings'):
+    for shared in ('directory', 'settings', 'kept settings', 'outside settings', 'dotfiles'):
         h = case(f'legacy SessionStart repair respects shared Claude {shared}')
         default = h / '.claude'
         native = h / '.local/share/codator/claude/account/native'
         settings = default / 'settings.json'
-        target = h.parent / 'outside.json' if shared == 'outside settings' else settings
+        target = {'outside settings': h.parent / 'outside.json',
+                  'dotfiles': h / 'dotfiles/claude-settings.json'}.get(shared, settings)
         legacy = [session_group(default), session_group(native)] * 2
         original = {'hooks': {'SessionStart': legacy}}
         write(target, json.dumps(original))
+        executable(default / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
         if shared == 'directory':
             native.parent.mkdir(parents=True)
             native.symlink_to(default, target_is_directory=True)
+        elif shared == 'dotfiles':
+            settings.symlink_to(target)
         else:
             native.mkdir(parents=True)
             (native / 'settings.json').symlink_to(target)
         if shared == 'kept settings':
             write(h / '.config/herdr-setup/keep', str((native / 'settings.json').relative_to(h)) + '\n')
-        run(h, '--fleet')
-        if shared in ('kept settings', 'outside settings'):
-            assert json.loads(target.read_text()) == original
+            record(h, '.claude/settings.json', sha(target))
+        out = run(h, '--fleet')
+        if shared in ('kept settings', 'outside settings', 'dotfiles'):
+            assert target.read_text() == json.dumps(original)
+            if shared == 'kept settings':
+                assert 'nothing to keep' not in out
+            else:
+                assert 'skipping SessionStart repair' in out
         else:
             expected = {'hooks': {'SessionStart': legacy[:1]}}
             assert json.loads(settings.read_text()) == expected
             assert json.loads((native / 'settings.json').read_text()) == expected
-        assert (native if shared == 'directory' else native / 'settings.json').is_symlink()
+        link = {'directory': native, 'dotfiles': settings}.get(shared, native / 'settings.json')
+        assert link.is_symlink()
+
+    h = case('legacy SessionStart shared settings keep the first registered script that exists')
+    default = h / '.claude'
+    natives = [h / '.local/share/codator/claude' / f'account{i}' / 'native' for i in range(3)]
+    settings = default / 'settings.json'
+    legacy = [session_group(config) for config in (default, *reversed(natives))]
+    write(settings, json.dumps({'hooks': {'SessionStart': legacy}}))
+    for native in natives:
+        executable(native / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+        (native / 'settings.json').symlink_to(settings)
+    run(h, '--fleet')
+    assert json.loads(settings.read_text()) == {'hooks': {'SessionStart': [legacy[1]]}}
+    assert all((native / 'settings.json').is_symlink() for native in natives)
+
+    h = case('notifications repair a native home using a working registration from another home')
+    native = h / '.local/share/codator/claude/account/native'
+    other = h / '.local/share/codator/claude/other/native'
+    settings = native / 'settings.json'
+    legacy = [session_group(h / '.claude'), session_group(other)]
+    write(settings, json.dumps({'hooks': {'SessionStart': legacy}}))
+    for config in (native, other):
+        executable(config / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+    run(h, '--notifications')
+    assert json.loads(settings.read_text()) == {'hooks': {'SessionStart': [legacy[1]]}}
+
+    for problem in ('no registered script', 'malformed JSON', 'no jq'):
+        h = case(f'legacy SessionStart repair warns and preserves recorded settings with {problem}')
+        default = h / '.claude'
+        settings = default / 'settings.json'
+        original = json.dumps({'hooks': {'SessionStart': [session_group(default)] * 2}})
+        extra = None
+        if problem == 'malformed JSON':
+            original = original[:-1]
+        if problem == 'no jq':
+            executable(default / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+            no_jq_bin = h.parent / 'no-jq'
+            no_jq_bin.mkdir()
+            for command in ('awk', 'cat', 'chmod', 'cmp', 'cp', 'cut', 'dirname', 'env', 'grep',
+                            'head', 'ln', 'mkdir', 'mktemp', 'mv', 'readlink', 'rm', 'sed',
+                            'sh', 'sort', 'stat', 'tail', 'tr', 'uname', 'wc'):
+                binary_path = shutil.which(command)
+                if binary_path:
+                    (no_jq_bin / command).symlink_to(binary_path)
+            for command in ('sha256sum', 'shasum', 'openssl'):
+                binary_path = shutil.which(command)
+                if binary_path:
+                    (no_jq_bin / command).symlink_to(binary_path)
+                    break
+            extra = {'PATH': f'{stubs}:{no_jq_bin}'}
+        write(settings, original)
+        record(h, '.claude/settings.json', sha(settings))
+        out = run(h, '--fleet', extra=extra)
+        expected_warning = {'no registered script': 'no registered herdr-agent-state.sh script exists',
+                            'malformed JSON': 'left SessionStart hooks unchanged',
+                            'no jq': 'jq is required to repair'}[problem]
+        assert expected_warning in out, out
+        assert settings.read_text() == original
 
     h = case('notification fragments are explicit, idempotent, and preserve unrelated keys')
     for dest in ('.claude/settings.json', '.codex/hooks.json'):
