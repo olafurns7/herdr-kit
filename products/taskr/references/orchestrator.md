@@ -69,9 +69,9 @@ Client records: `got`, `ready`, `done`, `fail`, `decide`, `next`, `note`, `close
 
 Search: `taskr search QUERY [--root ID] [--kind K] [--limit N] [--raw]` searches latest captured documents and decision/ask/answer/note summaries (default 20, max 100; raw = FTS5 syntax). A damaged index is repaired by the operator with `taskr search --check|--repair` on the ledger host in a maintenance window ([recovery](recovery.md#daemon)). Examples: `taskr search "retry policy" --root 42`; `taskr search 'timeout OR outage' --kind decision --limit 10 --raw`.
 
-Owner notes: `taskr note --owner --as ROOT "OWNER: ..."` stores an owner note on the root's own task (no TASKR_TASK; lanes/sub-orchestrators exit 6, nothing written). Every current owner action belongs in `ask --owner` (add `--blocking` only when it stops work), cleared explicitly with `answer ASK_ID done`. Notes summarize context and link open ask IDs; they never form the action queue. The newest owner note is glance context indefinitely, with its age. `note --owner` warns when an OWNER segment other than "nothing" has no open owner ask; glance shows a dim migration count for such notes. Write `OWNER: nothing` once the legacy items are cleared. Sound notifications fire immediately for blocking owner asks; with `TASKR_CHECKIN=1`, non-blocking owner asks open four hours also sound unless the asker is closed. Badges count all. Queued client notes keep --owner. `notes --owner [--root ID]` lists owner notes newest first (default 48h, 50).
+Owner notes are the default for owner updates. A host overlay may designate another channel in their place. `taskr note --owner --as ROOT "OWNER: ..."` stores an owner note on the root's own task (no TASKR_TASK; lanes/sub-orchestrators exit 6, nothing written). Every current owner action belongs in `ask --owner` (add `--blocking` only when it stops work), cleared explicitly with `answer ASK_ID done`. Notes summarize context and link open ask IDs; they never form the action queue. The newest owner note is glance context indefinitely, with its age. `note --owner` warns when an OWNER segment other than "nothing" has no open owner ask; glance shows a dim migration count for such notes. Write `OWNER: nothing` once the legacy items are cleared. Sound notifications fire immediately for blocking owner asks; with `TASKR_CHECKIN=1`, non-blocking owner asks open four hours also sound unless the asker is closed. Badges count all. Queued client notes keep --owner. `notes --owner [--root ID]` lists owner notes newest first (default 48h, 50).
 
-Parking: `set ROOT glance.state=parked` records an owner-agreed hold; cite its authority in a decision/note first. Clear it with `set ROOT glance.state=` on resume. This key is root-only: TASKR_TASK and TASKR_LAUNCH must be unset, on the root's host, and the target must be a root orchestrator. Parked rows are dim with the ref age, keep asks red, suppress coordination alarms, and turn amber "parked but active" if a lane event or a prompt to the lead follows the park; notes, handovers, decisions and refs on the root itself do not count, whoever wrote them. Park after your final note. Re-run `set ROOT glance.state=parked` to renew a stale hold. Glance alarms cover open owner asks (red), visibility gaps and active lead trouble (amber), idle/done leads without a live lease holding results older than 30 minutes, and unregistered leads silent for 2 hours with lanes open. Lane trouble and ordinary inbox backlog remain in detail. Live lead leases read "waiting". Verdicts are "N need you", "N to check", or "no owner action" (JSON `rolling`; visibility gaps use `unknown`).
+Parking: `set ROOT glance.state=parked` records an owner-agreed hold; cite its authority in a decision/note first. Clear it with `set ROOT glance.state=` on resume. This key is root-only: TASKR_TASK and TASKR_LAUNCH must be unset, on the root's host, and the target must be a root orchestrator. Parked rows are dim with the ref age, keep asks red, suppress coordination alarms, and turn amber "parked but active" if a lane event or a prompt to the lead follows the park; notes, handovers, decisions and refs on the root itself do not count, whoever wrote them. Park after your final owner update. Re-run `set ROOT glance.state=parked` to renew a stale hold. Glance alarms cover open owner asks (red), visibility gaps and active lead trouble (amber), idle/done leads without a live lease holding results older than 30 minutes, and unregistered leads silent for 2 hours with lanes open. Lane trouble and ordinary inbox backlog remain in detail. Live lead leases read "waiting". Verdicts are "N need you", "N to check", or "no owner action" (JSON `rolling`; visibility gaps use `unknown`).
 
 Check-in nudges (hub only, opt-in `TASKR_CHECKIN=1`) start with
 `taskr check-in (automatic, not the owner): `. They have three replies: process
@@ -92,10 +92,11 @@ Glance targets: `needs_you[].asker_task_id`, `host` and `pane_id` refer to the a
 
 ## Owner ask format
 
-`taskr ask --owner --as ROOT --question '{"question":"Merge herdr-kit #12?","options":[{"label":"Merge now"},{"label":"Merge after CI","recommended":true},{"label":"Hold","description":"keep it open"}]}'`
+`taskr ask --owner --as ROOT --question '{"question":"Merge herdr-kit #12?","options":[{"label":"A: Merge now"},{"label":"B: Merge after CI","recommended":true},{"label":"C: Hold","description":"keep it open"}]}'`
 
 Supply one object with `question` and 2–4 `options`, each with a `label` up to 60
 characters and optional `description`; at most one option may set `recommended`.
+Start labels with `A: `, `B: `, and so on.
 Keep the options in their natural order; never move the recommended one first.
 Optional `header` and `multiSelect` control the owner picker. `preview` is dropped;
 the question object is capped at 4 KiB. Add `--blocking` only when the decision
@@ -104,10 +105,10 @@ stops dependent work.
 ### Fact lines
 
 Every owner ask puts its facts in the ask TEXT as tagged lines, before any
-detail. The owner reads these lines and nothing more by default.
+detail. The owner reads the tagged lines by default.
 
-- Each line has at most 80 characters. Use plain words: no file paths, line
-  numbers, ask or event ids, or seat or lane names.
+- Each tagged line has at most 80 characters and uses plain words. Keep file
+  paths, line numbers, ask or event IDs, and seat or lane names out of tagged lines.
 - Write the lines in this order: X lines (what this item leaves out, with its
   follow-up), then N lines (what is not checked), then C lines (what changes
   for a user, a behavior or a test). Write `X0: none` when there is no X
