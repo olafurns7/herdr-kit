@@ -113,7 +113,8 @@ fn choose(
         .options
         .iter()
         .map(|o| {
-            let mut body = wrap(&o.text, width.saturating_sub(lead));
+            let label = o.label_without_key().unwrap_or(&o.text);
+            let mut body = wrap(label, width.saturating_sub(lead));
             if o.recommended
                 && body
                     .last()
@@ -133,7 +134,7 @@ fn choose(
         parsed
             .options
             .iter()
-            .map(|o| vec![o.text.clone()])
+            .map(|o| vec![o.label_without_key().unwrap_or(&o.text).to_owned()])
             .collect()
     } else {
         labels
@@ -282,7 +283,12 @@ fn choose(
             }
             line.push(bold(
                 if j == 0 {
-                    format!("{}  ", o.key)
+                    let separator = if o.label_without_key().is_some() {
+                        ": "
+                    } else {
+                        "  "
+                    };
+                    format!("{}{separator}", o.key)
                 } else {
                     "   ".into()
                 },
@@ -1160,6 +1166,20 @@ mod tests {
             .join("; ");
         ask.text = format!("Which locales ship in the first release? {tail}");
         ask
+    }
+
+    #[test]
+    fn picker_shows_each_matching_label_key_once() {
+        let mut app = App::new(frames::fixture());
+        let labels = ["A: French".into(), "German".into(), "B: Spanish".into()];
+        let mut ask = asking(&labels, false, "", false);
+        ask.text =
+            "Which locales ship in the first release? A: French; (B) German; (C) B: Spanish".into();
+        app.answer(ask);
+        let text = frames::text(&render(&app, 64, 30));
+        assert!(text.contains("❯ A: French"), "{text}");
+        assert!(text.contains("B  German"), "{text}");
+        assert!(text.contains("C  B: Spanish"), "{text}");
     }
 
     /// The answer row, the cursor (after `END` when the note has it), the chosen option and

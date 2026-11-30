@@ -298,7 +298,15 @@ fn answer_text(q: &Value, payload: &Value) -> Result<Option<String>> {
     selected.dedup();
     let mut text = selected
         .iter()
-        .map(|&i| format!("{}: {}", char::from(b'A' + i as u8), labels[i]))
+        .map(|&i| {
+            let key = char::from(b'A' + i as u8);
+            let label = labels[i];
+            if question::label_has_key(key, label) {
+                label.to_owned()
+            } else {
+                format!("{key}: {label}")
+            }
+        })
         .collect::<Vec<_>>()
         .join("; ");
     if !notes.is_empty() {
@@ -311,6 +319,17 @@ fn answer_text(q: &Value, payload: &Value) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answer_keeps_a_matching_key_in_the_label() {
+        let q = json!({"question":"Which?","options":[{"label":"A: North"},{"label":"South"},{"label":"B: West"}]});
+        let payload = json!({"answers":{"Which?":"A: North, South, B: West"},"response":"later"});
+        assert_eq!(
+            answer_text(&q, &payload).unwrap().as_deref(),
+            Some("A: North; B: South; C: B: West — later")
+        );
+    }
+
     #[test]
     fn labels_with_commas_and_free_text() {
         let q = json!({"question":"Which?","options":[{"label":"North"},{"label":"North, South"},{"label":"West"}]});

@@ -143,7 +143,13 @@ pub fn parse(raw: &str) -> Result<Value, Error> {
     Ok(out)
 }
 
-/// The ask's summary: `[context ][header: ]question (A) label; (B) label`.
+pub(super) fn label_has_key(key: char, label: &str) -> bool {
+    label
+        .strip_prefix(key)
+        .is_some_and(|rest| rest.starts_with(": "))
+}
+
+/// The ask's summary: `[context ][header: ]question (A) label; B: lettered label`.
 pub fn summary(context: &str, q: &Value) -> String {
     let mut s = String::new();
     if !context.trim().is_empty() {
@@ -160,7 +166,14 @@ pub fn summary(context: &str, q: &Value) -> String {
         .into_iter()
         .flatten()
         .zip('A'..)
-        .map(|(o, c)| format!("({c}) {}", o["label"].as_str().unwrap_or("")))
+        .map(|(o, key)| {
+            let label = o["label"].as_str().unwrap_or("");
+            if label_has_key(key, label) {
+                label.to_owned()
+            } else {
+                format!("({key}) {label}")
+            }
+        })
         .collect();
     s.push(' ');
     s.push_str(&options.join("; "));
@@ -297,5 +310,13 @@ mod tests {
         );
         let q = parse(r#"{"question":"Go?","options":[{"label":"Yes"},{"label":"No"}]}"#).unwrap();
         assert_eq!(summary("", &q), "Go? (A) Yes; (B) No");
+        let q = parse(
+            r#"{"question":"Go?","options":[{"label":"A: Yes"},{"label":"No"},{"label":"B: Later"},{"label":"D:Never"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            summary("", &q),
+            "Go? A: Yes; (B) No; (C) B: Later; (D) D:Never"
+        );
     }
 }
