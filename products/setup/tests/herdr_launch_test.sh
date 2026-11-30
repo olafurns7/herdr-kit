@@ -134,6 +134,10 @@ printf '%s\n' "$line" >>"$STUB_CALLS"
 [ "${STUB_FAIL:-}" != "taskr $1 ${2:-}" ] || exit 1
 case $1 in
     --json) case "$2 $3" in
+        'asks --owner')
+            [ "${4:-}" = --all ] || exit 1
+            [ "${STUB_FAIL:-}" != 'taskr asks' ] || exit 1
+            printf '%s\n' "${STUB_ASKS:-}" ;;
         'status --tree') cat "$STUB_CALLER" ;;
         'doc ls')
             [ "${STUB_FAIL:-}" != 'taskr doc ls' ] || exit 1
@@ -290,13 +294,31 @@ claude_settings() {
     [ "${1-}" != orch ] || lean_skills=
     printf '%s' "{\"agentPushNotifEnabled\":false,\"autoMemoryEnabled\":false,\"promptSuggestionEnabled\":false,\"awaySummaryEnabled\":false,\"autoCompactEnabled\":true,\"idleCompaction\":false,\"disableBundledSkills\":true,\"syncClaudeAiSkills\":false,\"disableClaudeAiConnectors\":true,\"enabledPlugins\":{\"posthog@claude-plugins-official\":false,\"cc-plugin-you-should-know@builtin\":false,\"slack@claude-plugins-official\":false,\"stripe@claude-plugins-official\":false,\"cc-plugin-easel@builtin\":false,\"cc-plugin-plugin-authoring@builtin\":false}$lean_skills}"
 }
-# claude_flags EFFORT [MODEL] [orch] [mcp] [DENY]; mcp (rs- and arch- lanes, W2316)
-# drops --strict-mcp-config; DENY (W3332) is the "|--disallowedTools|NAME"
-# text that follows --tools.
+pscale_write=mcp__planetscale__planetscale_execute_write_query
+default_mcp_denies=
+for default_deny in "$pscale_write" \
+    mcp__planetscale__planetscale_update_billing_email \
+    mcp__planetscale__planetscale_update_payment_method \
+    mcp__planetscale__planetscale_start_insights_agent_run \
+    mcp__planetscale__planetscale_update_insights_agent_schedule \
+    mcp__planetscale__planetscale_cancel_insights_agent_run \
+    mcp__planetscale__planetscale_submit_insights_agent_run_feedback \
+    mcp__planetscale__planetscale_submit_feedback \
+    mcp__planetscale__planetscale_ask_question \
+    mcp__cloudflare-api__execute
+do
+    default_mcp_denies="$default_mcp_denies|--disallowedTools|$default_deny"
+done
+# claude_flags EFFORT [MODEL] [orch] [mcp|mcp-writes] [DENY]; DENY is the
+# caller's "|--disallowedTools|NAME" text.
 claude_flags() {
-    strict_mcp='|--strict-mcp-config'
-    [ "${4-}" != mcp ] || strict_mcp=
-    printf '%s' "--model|${2:-claude-opus-5-5}|--effort|$1|--dangerously-skip-permissions|--tools|Bash,Read,Edit,Write,Grep,Glob,ToolSearch,Skill,WebFetch,WebSearch${5-}$strict_mcp|--settings|$(claude_settings "${3-}")"
+    strict_mcp= default_denies=
+    case ${4-} in
+        mcp) default_denies=$default_mcp_denies ;;
+        mcp-writes) ;;
+        *) strict_mcp='|--strict-mcp-config' ;;
+    esac
+    printf '%s' "--model|${2:-claude-opus-5-5}|--effort|$1|--dangerously-skip-permissions|--tools|Bash,Read,Edit,Write,Grep,Glob,ToolSearch,Skill,WebFetch,WebSearch$default_denies${5-}$strict_mcp|--settings|$(claude_settings "${3-}")"
 }
 # codex_flags MODEL EFFORT TRUST
 codex_flags() {
@@ -2244,7 +2266,7 @@ printf '%s\n' "$mcp_want" | cmp -s - "$mcp_config" || fail 'private config conte
 # W2316: rs- and arch- Claude lanes keep the user and project MCP servers
 # (no --strict-mcp-config); a push lane still adds its taskr --mcp-config.
 # Every other Claude lane stays strict.
-new_case 'claude rs- lane keeps MCP servers' researcher
+new_case 'claude rs- lane keeps MCP servers and denies known MCP writes' researcher
 run_launch sh "$launch_sh" opus-medium rs-facts "$brief" "$report" 42
 expect_rc 0
 expect_calls "$(tab_calls rs-facts)" \
@@ -2313,7 +2335,6 @@ expect_no_calls
 # W3332: --deny-tool NAME (repeatable, claude lanes only) adds one
 # --disallowedTools NAME pair per name, in order, right after --tools; every
 # other element is unchanged.
-pscale_write=mcp__planetscale__planetscale_execute_write_query
 new_case 'claude impl- --deny-tool adds one --disallowedTools pair'
 run_launch sh "$launch_sh" --deny-tool "$pscale_write" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
@@ -2346,8 +2367,7 @@ expect_calls "$(tab_calls impl-cart)" \
     "$(tail_calls impl-cart implementer wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" \
         "|$(claude_flags medium '' '' '' "|--disallowedTools|$long_name")|--mcp-config|$mcp_config|--dangerously-load-development-channels|server:taskr")"
 
-# Without --deny-tool the argv is the one main passed, for a plain, rs-,
-# push and --mcp lane.
+# Without --deny-tool, only non-strict launches get the MCP write denies.
 for deny_case in plain rs push mcp; do
     deny_role=implementer deny_name=impl-cart deny_flags=$(claude_flags medium) deny_opt=
     case $deny_case in
@@ -2355,7 +2375,7 @@ for deny_case in plain rs push mcp; do
         push) deny_opt=--push ;;
         mcp) deny_opt=--mcp deny_flags=$(claude_flags medium '' '' mcp) ;;
     esac
-    new_case "claude $deny_case lane without --deny-tool is unchanged" "$deny_role"
+    new_case "claude $deny_case lane without caller denies gets the expected defaults" "$deny_role"
     deny_tail=
     [ "$deny_case" != push ] || deny_tail="|--mcp-config|$mcp_config|--dangerously-load-development-channels|server:taskr"
     run_launch sh "$launch_sh" $deny_opt opus-medium "$deny_name" "$brief" "$report" 42
@@ -2363,7 +2383,67 @@ for deny_case in plain rs push mcp; do
     expect_calls "$(tab_calls "$deny_name")" \
         "$(tail_calls "$deny_name" "$deny_role" wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" \
             "|$deny_flags$deny_tail")"
-    ! grep -q -F -- '--disallowedTools' "$case_dir/calls" || fail 'argv names --disallowedTools'
+done
+
+new_case 'rs- lane denies literal names and globs from the default operator file' researcher
+mkdir -p "$home/.config/herdr-fleet"
+printf '%s\n' '# local write tools' '  mcp__example-admin__save_record # comment' '' 'mcp__example_write_only__*' \
+    >"$home/.config/herdr-fleet/mcp-write-deny"
+printf '%s' 'mcp__*__update_flag' >>"$home/.config/herdr-fleet/mcp-write-deny"
+: >"$work/mcp__example_write_only__update_flag"
+run_launch sh "$launch_sh" --deny-tool Edit opus-medium rs-facts "$brief" "$report" 42
+expect_rc 0
+expect_calls "$(tab_calls rs-facts)" \
+    "$(tail_calls rs-facts researcher wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" \
+        "|$(claude_flags medium '' '' mcp '|--disallowedTools|mcp__example-admin__save_record|--disallowedTools|mcp__example_write_only__*|--disallowedTools|mcp__*__update_flag|--disallowedTools|Edit')")"
+
+new_case 'malformed MCP write deny file is refused before registration' researcher
+printf '%s\n' 'mcp__example__save_record' 'mcp__example__?' >"$case_dir/write deny"
+run_launch HERDR_MCP_WRITE_DENY="$case_dir/write deny" sh "$launch_sh" opus-medium rs-facts "$brief" "$report" 42
+expect_rc 2
+expect_err 'invalid or unreadable MCP write deny file'
+expect_no_calls
+
+new_case 'dangling default MCP deny file is refused before registration' researcher
+mkdir -p "$home/.config/herdr-fleet"
+ln -s "$case_dir/missing" "$home/.config/herdr-fleet/mcp-write-deny"
+run_launch sh "$launch_sh" opus-medium rs-facts "$brief" "$report" 42
+expect_rc 2
+expect_err 'cannot read MCP write deny file'
+expect_no_calls
+
+new_case 'strict lane ignores the operator MCP write deny file'
+printf '%s\n' 'mcp__example__?' >"$case_dir/write deny"
+run_launch HERDR_MCP_WRITE_DENY="$case_dir/write deny" sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
+expect_rc 0
+expect_calls "$(tab_calls impl-cart)" \
+    "$(tail_calls impl-cart implementer wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" "|$(claude_flags medium)")"
+
+new_case 'rs- --mcp-writes removes defaults and records the ask while keeping caller denies' researcher
+printf '%s\n' 'mcp__example__save_record' >"$case_dir/write deny"
+answered_ask='{"id":123,"kind":"ask","data":{"owner":true},"answered_by":124}'
+run_launch STUB_ASKS="$answered_ask" HERDR_MCP_WRITE_DENY="$case_dir/write deny" sh "$launch_sh" \
+    --mcp-writes 123 --deny-tool Edit opus-medium rs-facts "$brief" "$report" 42
+expect_rc 0
+expect_out 'task=2468 launch=3579 tab=wA:t7 pane=wA:p7 account=default mcp_writes=123'
+grep -Fx 'taskr|set|2468|mcp_writes=123' "$case_dir/calls" >/dev/null || fail 'missing MCP ask ref'
+grep -Fx "herdr|agent|start|rs-facts|--kind|claude|--pane|wA:p7|--timeout|90000|--|$(claude_flags medium '' '' mcp-writes '|--disallowedTools|Edit')" \
+    "$case_dir/calls" >/dev/null || fail 'authorized launch argv differs'
+
+for ask_case in missing worker unanswered withdrawn invalid unavailable; do
+    new_case "rs- --mcp-writes refuses a $ask_case owner ask lookup before registration" researcher
+    ask_row= ask_error='owner ask not found'
+    case $ask_case in
+        worker) ask_row='{"id":123,"kind":"ask","data":{"owner":false},"answered_by":124}' ;;
+        unanswered) ask_row='{"id":123,"kind":"ask","data":{"owner":true}}'; ask_error='owner ask is unanswered' ;;
+        withdrawn) ask_row='{"id":123,"kind":"ask","data":{"owner":true},"answered_by":124,"withdrawn":true}'; ask_error='owner ask was withdrawn' ;;
+        invalid) ask_row='{'; ask_error='invalid owner asks response' ;;
+        unavailable) STUB_FAIL='taskr asks'; ask_error='could not read owner asks' ;;
+    esac
+    run_launch STUB_ASKS="$ask_row" sh "$launch_sh" --mcp-writes 123 opus-medium rs-facts "$brief" "$report" 42
+    expect_rc 2
+    expect_err "--mcp-writes 123: $ask_error"
+    expect_calls 'taskr|--json|asks|--owner|--all'
 done
 
 # Each refusal exits 2 before any herdr or taskr call.
@@ -2375,6 +2455,12 @@ deny_refusal() {
     expect_no_calls
 }
 deny_charset="must be 1-200 characters of A-Za-z0-9_.:*()- and not start with -"
+deny_refusal 'strict lane refuses --mcp-writes' '' --mcp-writes 123 opus-medium impl-cart "$brief" "$report" 42
+expect_err '--mcp-writes requires a non-strict Claude launch'
+deny_refusal 'Codex lane refuses --mcp-writes' '' --mcp-writes 123 sol-medium impl-cart "$brief" "$report" 42
+expect_err '--mcp-writes supports claude lanes only'
+deny_refusal 'zero is an invalid --mcp-writes ask' '' --mcp --mcp-writes 0 opus-medium impl-cart "$brief" "$report" 42
+expect_err '--mcp-writes ASK_ID must be a positive integer'
 deny_refusal 'codex --deny-tool lane refuses' reviewer --deny-tool Edit sol-medium rev-cart "$brief" "$report" 42
 expect_err '--deny-tool supports claude lanes only; lane sol-medium is codex'
 deny_refusal 'OpenCode --deny-tool lane refuses' '' --deny-tool Edit glm-free glm-inventory "$brief" "$report" 42
@@ -2420,7 +2506,7 @@ run_launch sh "$launch_sh" --plugin "$slack" opus-medium impl-cart "$brief" "$re
 expect_rc 0
 expect_calls "$(tab_calls impl-cart)" \
     "$(tail_calls impl-cart implementer wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" \
-        "|$lean_tools|--settings|$(plugin_settings)")"
+        "|$lean_tools$default_mcp_denies|--settings|$(plugin_settings)")"
 expect_settings_jq --arg s "$slack" '.enabledPlugins[$s] == true and ([.enabledPlugins[] | select(.)] | length) == 1 and (.enabledPlugins | length) == 6'
 ! grep -q -F -- '--strict-mcp-config' "$case_dir/calls" || fail 'argv names --strict-mcp-config'
 
@@ -2429,7 +2515,7 @@ run_launch sh "$launch_sh" --mcp --plugin "$slack" opus-medium impl-cart "$brief
 expect_rc 0
 expect_calls "$(tab_calls impl-cart)" \
     "$(tail_calls impl-cart implementer wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" \
-        "|$lean_tools|--settings|$(plugin_settings)")"
+        "|$lean_tools$default_mcp_denies|--settings|$(plugin_settings)")"
 ! grep -q -F -- '--strict-mcp-config' "$case_dir/calls" || fail 'argv names --strict-mcp-config'
 
 new_case 'claude --plugin accepts a 200-character NAME'
@@ -2456,14 +2542,14 @@ run_launch sh "$launch_sh" --plugin "$slack" --deny-tool mcp__plugin_slack_slack
 expect_rc 0
 expect_calls "$(tab_calls gather-slack)" \
     "$(tail_calls gather-slack researcher wA:p7 wA:t7 claude claude-haiku-5-5 medium "$seat_setup" \
-        "|$(printf '%s' "$lean_tools" | sed 's/opus/haiku/')|--disallowedTools|mcp__plugin_slack_slack__slack_send_message|--settings|$(plugin_settings)")"
+        "|$(printf '%s' "$lean_tools" | sed 's/opus/haiku/')$default_mcp_denies|--disallowedTools|mcp__plugin_slack_slack__slack_send_message|--settings|$(plugin_settings)")"
 
 new_case 'claude --push --plugin keeps the taskr config and drops --strict-mcp-config'
 run_launch sh "$launch_sh" --push --plugin "$slack" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
 expect_calls "$(tab_calls impl-cart)" \
     "$(tail_calls impl-cart implementer wA:p7 wA:t7 claude claude-opus-5-5 medium "$claude_setup" \
-        "|$lean_tools|--settings|$(plugin_settings)|--mcp-config|$mcp_config|--dangerously-load-development-channels|server:taskr")"
+        "|$lean_tools$default_mcp_denies|--settings|$(plugin_settings)|--mcp-config|$mcp_config|--dangerously-load-development-channels|server:taskr")"
 
 new_case 'claude lane without --plugin or --compact-window keeps --strict-mcp-config and the settings'
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42

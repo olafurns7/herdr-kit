@@ -8,9 +8,11 @@
 # collected project server on; it still needs its own sign-in in the account.
 # User- and local-scope MCP servers in the account's own config, and other
 # user-scope plugins, are not seen and may still load.
+# Non-strict leads deny known MCP write tools unless --mcp-writes ASK_ID
+# names the owner ask authorizing writes.
 set -u
 
-usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--mcp-server NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--plugin NAME]... [--mcp-server NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]
+usage='usage: herdr-lead start ROOT PANE --worktree DIR [--jobs] [--mcp] [--mcp-writes ASK_ID] [--plugin NAME]... [--mcp-server NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--predecessor-pane P] [--prompt-file F] | herdr-lead move ROOT PANE --worktree DIR [--jobs] [--mcp] [--mcp-writes ASK_ID] [--plugin NAME]... [--mcp-server NAME]... [--allow-tool NAME]... [--lane opus-high] [--account NAME [--resume SID] [--account-override REASON]] [--prompt-file F] [--no-handover] | herdr-lead stop ROOT PANE [--session SID] | herdr-lead check ROOT | herdr-lead idle ROOT [--hours N] [--tokens N|NM]
 --mcp-server NAME requires --plugin, refuses --mcp, and keeps a collected project server on; it still needs its own sign-in in the account.'
 root= pane= gen= mcp_config= agent= lease=unknown check_task= step=0
 event= check_state= check_closed=
@@ -409,12 +411,57 @@ case $command in start | move) ;; *) die "$usage" ;; esac
 pane=$1
 shift
 identifier "$pane" || die 'invalid PANE'
-worktree= lane=opus-high resume= account= account_override= predecessor= prompt_file= no_handover= jobs=false mcp= allow_tools= plugins= mcp_servers=
+worktree= lane=opus-high resume= account= account_override= predecessor= prompt_file= no_handover= jobs=false mcp= mcp_writes= allow_tools= plugins= mcp_servers=
 nl='
 '
+# Keep the defaults and file format in sync with herdr-launch.
+mcp_write_denies() {
+    printf '%s\n' \
+        mcp__planetscale__planetscale_execute_write_query \
+        mcp__planetscale__planetscale_update_billing_email \
+        mcp__planetscale__planetscale_update_payment_method \
+        mcp__planetscale__planetscale_start_insights_agent_run \
+        mcp__planetscale__planetscale_update_insights_agent_schedule \
+        mcp__planetscale__planetscale_cancel_insights_agent_run \
+        mcp__planetscale__planetscale_submit_insights_agent_run_feedback \
+        mcp__planetscale__planetscale_submit_feedback \
+        mcp__planetscale__planetscale_ask_question \
+        mcp__cloudflare-api__execute
+    deny_file=${HERDR_MCP_WRITE_DENY:-$HOME/.config/herdr-fleet/mcp-write-deny}
+    if [ -z "${HERDR_MCP_WRITE_DENY:-}" ] && [ ! -e "$deny_file" ] && [ ! -L "$deny_file" ]; then
+        return
+    fi
+    [ -f "$deny_file" ] && [ -r "$deny_file" ] || die "cannot read MCP write deny file: $deny_file"
+    LC_ALL=C awk '
+        { sub(/#.*/, ""); sub(/^[[:blank:]]+/, ""); sub(/[[:space:]]+$/, "") }
+        /^$/ { next }
+        !/^mcp__[A-Za-z0-9_.*-]+__[A-Za-z0-9_.*-]+$/ { exit 2 }
+        { print }
+    ' <"$deny_file" || die "invalid or unreadable MCP write deny file: $deny_file"
+}
+
+verify_mcp_writes() {
+    asks=$("$@" --json asks --owner --all) || die "--mcp-writes $mcp_writes: could not read owner asks"
+    reason=$(printf '%s\n' "$asks" | jq -rs --arg id "$mcp_writes" '
+        map(select(type == "object" and (.id | tostring) == $id and .kind == "ask" and .data.owner == true))[0]
+        | if . == null then "owner ask not found"
+          elif .withdrawn == true then "owner ask was withdrawn"
+          elif (.answered_by | type) != "number" or .answered_by <= 0 then "owner ask is unanswered"
+          else "" end
+    ') || die "--mcp-writes $mcp_writes: invalid owner asks response"
+    [ -z "$reason" ] || die "--mcp-writes $mcp_writes: $reason"
+}
+
 while [ $# -gt 0 ]; do
     if [ "$1" = --jobs ]; then jobs=true; shift; continue; fi
     if [ "$1" = --mcp ]; then mcp=1; shift; continue; fi
+    if [ "$1" = --mcp-writes ]; then
+        [ -z "$mcp_writes" ] && [ $# -ge 2 ] || die '--mcp-writes needs ASK_ID once'
+        case $2 in '' | 0* | *[!0-9]*) die '--mcp-writes ASK_ID must be a positive integer' ;; esac
+        mcp_writes=$2
+        shift 2
+        continue
+    fi
     if [ "$1" = --mcp-server ]; then
         [ $# -ge 2 ] || die '--mcp-server needs NAME'
         case $2 in
@@ -470,6 +517,29 @@ done
     [ -n "$plugins" ] || die '--mcp-server requires --plugin'
     [ -z "$mcp" ] || die '--mcp-server cannot be used with --mcp'
 }
+write_denies=
+if [ -z "$mcp$plugins" ]; then
+    [ -z "$mcp_writes" ] || die '--mcp-writes requires a non-strict Claude launch'
+elif [ -z "$mcp_writes" ]; then
+    write_denies=$(mcp_write_denies) || exit 2
+    write_denies=$write_denies$nl
+    allow_rest=$allow_tools
+    while [ -n "$allow_rest" ]; do
+        allowed=${allow_rest%%"$nl"*}
+        allow_rest=${allow_rest#*"$nl"}
+        case $allowed in mcp__*) ;; *) continue ;; esac
+        deny_rest=$write_denies
+        while [ -n "$deny_rest" ]; do
+            deny=${deny_rest%%"$nl"*}
+            deny_rest=${deny_rest#*"$nl"}
+            case $allowed in
+                $deny) die "--allow-tool $allowed is denied by the MCP write list; use --mcp-writes ASK_ID for an authorized write session" ;;
+            esac
+        done
+    done
+else
+    verify_mcp_writes ledger
+fi
 step_line 1 'preconditions (no mutation)'
 herdr_bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || die 'resolve launcher directory'
 . "$herdr_bin_dir/herdr-lanes.sh"
@@ -671,12 +741,19 @@ mv -n -- "$tmp" "$mcp_config" && [ ! -e "$tmp" ] || fail 'generation config exis
 tmp=
 
 step_line 6 'start Claude and answer development-channel dialog'
+[ -z "$mcp_writes" ] || note "mcp_writes=$mcp_writes"
 set -- --model "$model" --effort "$effort" --dangerously-skip-permissions \
     --settings "$claude_settings" \
     --add-dir "$worktree"
 # Bare deny rules remove unused schemas; an opt-out matches one tool name literally.
 for tool in Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup; do
     case $allow_tools in *"$nl$tool$nl"*) ;; *) set -- "$@" --disallowedTools "$tool" ;; esac
+done
+# Keep operator globs literal in Claude's argv.
+deny_rest=$write_denies
+while [ -n "$deny_rest" ]; do
+    set -- "$@" --disallowedTools "${deny_rest%%"$nl"*}"
+    deny_rest=${deny_rest#*"$nl"}
 done
 [ -n "$mcp$plugins" ] || set -- "$@" --strict-mcp-config
 # The channel is the taskr server in this explicit config, so strict loading keeps it.
@@ -685,6 +762,7 @@ set -- "$@" --mcp-config "$mcp_config" --dangerously-load-development-channels s
 [ -z "$account" ] || set -- --account "$account" "$@"
 latest=$(latest_gen "$gen") || fail 'read generation before agent start'
 [ "$latest" = "$gen" ] || fail 'generation conflict before agent start'
+[ -z "$mcp_writes" ] || ledger set "$root" "mcp_writes=$mcp_writes" >/dev/null || fail 'record MCP writes ask'
 lease=unknown
 # A blocked start (agent_not_ready) is the expected development-channel dialog; keep its stderr for failures.
 if ! start_err=$(herdr agent start "$agent" --kind claude --pane "$pane" --timeout 90000 -- "$@" 2>&1 >/dev/null); then
@@ -823,7 +901,7 @@ out=$(ledger --json close "$check_task" --outcome accepted) || fail 'close check
 check_closed=1
 printf '%s\n' "$out" | jq -e --argjson task "$check_task" '.task_id == $task and .queued != true' >/dev/null || fail 'check task close not confirmed'
 if [ "$receipt" = "$event" ]; then
-    say "$root live at $gen (event $event received and acked)"
+    say "$root live at $gen (event $event received and acked)${mcp_writes:+ mcp_writes=$mcp_writes}"
 else
-    say "$root live at $gen (event $event acked; later event $receipt received)"
+    say "$root live at $gen (event $event acked; later event $receipt received)${mcp_writes:+ mcp_writes=$mcp_writes}"
 fi

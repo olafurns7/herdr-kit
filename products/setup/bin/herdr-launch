@@ -4,7 +4,7 @@
 # herdr agent start, taskr prompt --confirm (one Enter when no receipt
 # comes; the final line then includes submit_retry=enter). The first failed step
 # stops the run.
-# Usage: herdr-launch [--account NAME] [--machine LABEL] [--workspace W] [--cwd DIR] [--push] [--mcp] [--deny-tool NAME]... [--plugin NAME]... [--compact-window N] [--work W] LANE NAME BRIEF REPORT PARENT [PANE]
+# Usage: herdr-launch [--account NAME] [--machine LABEL] [--workspace W] [--cwd DIR] [--push] [--mcp] [--mcp-writes ASK_ID] [--deny-tool NAME]... [--plugin NAME]... [--compact-window N] [--work W] LANE NAME BRIEF REPORT PARENT [PANE]
 #        herdr-launch --reserved TASK LAUNCH LANE NAME BRIEF REPORT PARENT PANE
 #        herdr-launch --gather SLUG QUESTION [--lane LANE] [--account NAME]
 #        herdr-launch --lanes
@@ -24,13 +24,13 @@
 # step 8 that runs `taskr push codex --codex-bin $HERDR_PUSH_CODEX_BIN` in its
 # own tab once the session has run `taskr start`.
 # --mcp (claude lanes only, W2317) keeps the user and project MCP servers for
-# this lane: no --strict-mcp-config, every other flag unchanged.
+# this lane. Non-strict Claude launches deny known MCP write tools unless
+# --mcp-writes ASK_ID names the owner ask authorizing writes.
 # --deny-tool NAME (repeatable, claude lanes only, W3332) adds --disallowedTools NAME after --tools for each NAME in order.
 # --plugin NAME (repeatable, claude lanes only) sets enabledPlugins NAME true in
 # --settings and, like --mcp, drops --strict-mcp-config (a plugin's MCP server
 # does not load under it), so the lane keeps every user, project and enabled
-# plugin MCP server, not only NAME's: its --deny-tool list must cover their
-# write tools too, or start it from a cwd and account without other servers.
+# plugin MCP server. Use the operator file or --deny-tool for additional names.
 # --compact-window N (once, claude lanes only, 100000-1000000) adds
 # "autoCompactWindow":N to --settings.
 # --work W12 (or 12) starts the lane from PARENT's ticket W12. Before step 1
@@ -63,7 +63,7 @@ sh_quote() {
 }
 launch_self=$0 launch_args=$(sh_quote "$@") launch_umask=$(umask)
 
-usage='usage: herdr-launch --lanes | herdr-launch --quota | herdr-launch --forecast NAME [--add-leads N] | herdr-launch [--push] --check [LANE...] | herdr-launch --gather SLUG QUESTION [--lane LANE] [--account NAME] | herdr-launch [--account NAME] [--machine LABEL] [--workspace W] [--cwd DIR] [--push] [--mcp] [--deny-tool NAME]... [--plugin NAME]... [--compact-window N] [--work W] LANE NAME BRIEF REPORT PARENT [PANE]
+usage='usage: herdr-launch --lanes | herdr-launch --quota | herdr-launch --forecast NAME [--add-leads N] | herdr-launch [--push] --check [LANE...] | herdr-launch --gather SLUG QUESTION [--lane LANE] [--account NAME] | herdr-launch [--account NAME] [--machine LABEL] [--workspace W] [--cwd DIR] [--push] [--mcp] [--mcp-writes ASK_ID] [--deny-tool NAME]... [--plugin NAME]... [--compact-window N] [--work W] LANE NAME BRIEF REPORT PARENT [PANE]
 Automatic non-Fable Claude accounts: local Fable-first refusal before step 1; remote refusal after the target-pane probe, before registration (error names tab and pane).'
 
 herdr_bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
@@ -99,6 +99,44 @@ herdr_bin_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || exit 2
 claude_tools=Bash,Read,Edit,Write,Grep,Glob,ToolSearch,Skill,WebFetch,WebSearch
 nl='
 '
+# Keep the defaults and file format in sync with herdr-lead.
+mcp_write_denies() {
+    printf '%s\n' \
+        mcp__planetscale__planetscale_execute_write_query \
+        mcp__planetscale__planetscale_update_billing_email \
+        mcp__planetscale__planetscale_update_payment_method \
+        mcp__planetscale__planetscale_start_insights_agent_run \
+        mcp__planetscale__planetscale_update_insights_agent_schedule \
+        mcp__planetscale__planetscale_cancel_insights_agent_run \
+        mcp__planetscale__planetscale_submit_insights_agent_run_feedback \
+        mcp__planetscale__planetscale_submit_feedback \
+        mcp__planetscale__planetscale_ask_question \
+        mcp__cloudflare-api__execute
+    deny_file=${HERDR_MCP_WRITE_DENY:-$HOME/.config/herdr-fleet/mcp-write-deny}
+    if [ -z "${HERDR_MCP_WRITE_DENY:-}" ] && [ ! -e "$deny_file" ] && [ ! -L "$deny_file" ]; then
+        return
+    fi
+    [ -f "$deny_file" ] && [ -r "$deny_file" ] || die "cannot read MCP write deny file: $deny_file"
+    LC_ALL=C awk '
+        { sub(/#.*/, ""); sub(/^[[:blank:]]+/, ""); sub(/[[:space:]]+$/, "") }
+        /^$/ { next }
+        !/^mcp__[A-Za-z0-9_.*-]+__[A-Za-z0-9_.*-]+$/ { exit 2 }
+        { print }
+    ' <"$deny_file" || die "invalid or unreadable MCP write deny file: $deny_file"
+}
+
+verify_mcp_writes() {
+    asks=$("$@" --json asks --owner --all) || die "--mcp-writes $mcp_writes: could not read owner asks"
+    reason=$(printf '%s\n' "$asks" | jq -rs --arg id "$mcp_writes" '
+        map(select(type == "object" and (.id | tostring) == $id and .kind == "ask" and .data.owner == true))[0]
+        | if . == null then "owner ask not found"
+          elif .withdrawn == true then "owner ask was withdrawn"
+          elif (.answered_by | type) != "number" or .answered_by <= 0 then "owner ask is unanswered"
+          else "" end
+    ') || die "--mcp-writes $mcp_writes: invalid owner asks response"
+    [ -z "$reason" ] || die "--mcp-writes $mcp_writes: $reason"
+}
+
 claude_settings() {
     claude_skills=
     [ "$role" = sub-orchestrator ] ||
@@ -124,18 +162,14 @@ start_agent() {
     case $kind in
         claude) set -- --model "$model" --effort "$effort" --dangerously-skip-permissions \
             --tools "$claude_tools"
-            # One --disallowedTools NAME pair per --deny-tool, in order; an
-            # option always follows, which ends Claude's variadic value list.
-            deny_rest=$deny_tools
+            # Default denies precede caller denies. An option always follows,
+            # which ends Claude's variadic value list.
+            deny_rest=${write_denies:+$write_denies$nl}$deny_tools
             while [ -n "$deny_rest" ]; do
                 set -- "$@" --disallowedTools "${deny_rest%%"$nl"*}"
                 deny_rest=${deny_rest#*"$nl"}
             done
-            # A --plugin lane drops it too: the plugin's MCP server does not load under it.
-            case $mcp${plugins:+1}:$name in
-                1*:* | *:rs-* | *:arch-*) ;;
-                *) set -- "$@" --strict-mcp-config ;;
-            esac
+            [ -z "$strict_mcp" ] || set -- "$@" --strict-mcp-config
             set -- "$@" --settings "$(claude_settings)"
             [ -z "$push" ] || set -- "$@" --mcp-config "$mcp_config" --dangerously-load-development-channels server:taskr ;;
         codex)
@@ -403,7 +437,7 @@ else:
 PY
 }
 
-workspace= cwd= push= mcp= deny_tools= plugins= compact_window= reserved_task= reserved_launch= work_id= machine= machine_host= check= account= quota= drain= gather= gather_lane= forecast= add_leads= add_leads_set=
+workspace= cwd= push= mcp= mcp_writes= deny_tools= plugins= compact_window= reserved_task= reserved_launch= work_id= machine= machine_host= check= account= quota= drain= gather= gather_lane= forecast= add_leads= add_leads_set=
 while :; do
     case ${1-} in
         --lanes)
@@ -486,6 +520,12 @@ while :; do
             mcp=1
             shift
             ;;
+        --mcp-writes)
+            [ -z "$mcp_writes" ] && [ $# -ge 2 ] || die '--mcp-writes needs ASK_ID once'
+            case $2 in '' | 0* | *[!0-9]*) die '--mcp-writes ASK_ID must be a positive integer' ;; esac
+            mcp_writes=$2
+            shift 2
+            ;;
         --deny-tool)
             # Newline-terminated list; the charset excludes newline, space and
             # a leading - (which Claude would read as an option).
@@ -535,13 +575,14 @@ while :; do
     esac
 done
 if [ -n "$forecast" ]; then
-    [ $# -eq 0 ] && [ -z "$account$quota$workspace$cwd$push$mcp$reserved_task$work_id$check$gather$gather_lane$machine$deny_tools$plugins$compact_window" ] || die '--forecast supports only NAME and --add-leads N (local snapshots)'
+    [ $# -eq 0 ] && [ -z "$account$quota$workspace$cwd$push$mcp$mcp_writes$reserved_task$work_id$check$gather$gather_lane$machine$deny_tools$plugins$compact_window" ] || die '--forecast supports only NAME and --add-leads N (local snapshots)'
     account_python=$(account_script)
     python3 -c "$account_python" '' forecast "$forecast" "${add_leads:-0}" || die '--forecast could not read snapshots with python3'
     exit 0
 fi
 [ -z "$add_leads_set" ] || die '--add-leads requires --forecast NAME'
 if [ -n "$quota" ]; then
+    [ -z "$mcp_writes" ] || die '--mcp-writes does not combine with --quota'
     [ -z "$deny_tools" ] || die '--deny-tool does not combine with --quota'
     [ -z "$plugins" ] || die '--plugin does not combine with --quota'
     [ -z "$compact_window" ] || die '--compact-window does not combine with --quota'
@@ -555,11 +596,13 @@ if [ -n "$check" ]; then
     [ -z "$account" ] || die '--account does not combine with --check'
     [ -z "$machine" ] || die '--machine does not combine with --check'
     [ -z "$mcp" ] || die '--mcp does not combine with --check'
+    [ -z "$mcp_writes" ] || die '--mcp-writes does not combine with --check'
     [ -z "$deny_tools" ] || die '--deny-tool does not combine with --check'
     [ -z "$plugins" ] || die '--plugin does not combine with --check'
     [ -z "$compact_window" ] || die '--compact-window does not combine with --check'
     for checked_arg do
         [ "$checked_arg" != --machine ] || die '--machine does not combine with --check'
+        [ "$checked_arg" != --mcp-writes ] || die '--mcp-writes does not combine with --check'
         [ "$checked_arg" != --deny-tool ] || die '--deny-tool does not combine with --check'
         [ "$checked_arg" != --plugin ] || die '--plugin does not combine with --check'
         [ "$checked_arg" != --compact-window ] || die '--compact-window does not combine with --check'
@@ -584,6 +627,7 @@ fi
 [ -n "$gather" ] || [ -z "$gather_lane" ] || die '--lane applies only with --gather'
 caller_rows=
 if [ -n "$gather" ]; then
+    [ -z "$mcp_writes" ] || die '--mcp-writes does not combine with --gather'
     [ -z "$deny_tools" ] || die '--deny-tool does not combine with --gather'
     [ -z "$plugins" ] || die '--plugin does not combine with --gather'
     [ -z "$compact_window" ] || die '--compact-window does not combine with --gather'
@@ -629,6 +673,7 @@ if [ -n "$account" ]; then
     case $kind in claude | codex) ;; *) die '--account supports claude and codex only' ;; esac
 fi
 [ -z "$mcp" ] || [ "$kind" = claude ] || die "--mcp supports claude lanes only; lane $lane is $kind"
+[ -z "$mcp_writes" ] || [ "$kind" = claude ] || die "--mcp-writes supports claude lanes only; lane $lane is $kind"
 [ -z "$deny_tools" ] || [ "$kind" = claude ] || die "--deny-tool supports claude lanes only; lane $lane is $kind"
 [ -z "$plugins" ] || [ "$kind" = claude ] || die "--plugin supports claude lanes only; lane $lane is $kind"
 [ -z "$compact_window" ] || [ "$kind" = claude ] || die "--compact-window supports claude lanes only; lane $lane is $kind"
@@ -645,6 +690,19 @@ case $name in
     *[!a-z0-9_-]*) die "name '$name' must match [a-z][a-z0-9_-]{0,31}" ;;
 esac
 [ "${#name}" -le 32 ] || die "name '$name' is longer than 32 characters"
+strict_mcp=1 write_denies=
+if [ "$kind" = claude ]; then
+    case $mcp${plugins:+1}:$name in
+        1*:* | *:rs-* | *:arch-*) strict_mcp= ;;
+    esac
+    if [ -n "$strict_mcp" ]; then
+        [ -z "$mcp_writes" ] || die '--mcp-writes requires a non-strict Claude launch'
+    elif [ -z "$mcp_writes" ]; then
+        write_denies=$(mcp_write_denies) || exit 2
+    elif [ -z "$reserved_task" ]; then
+        verify_mcp_writes taskr
+    fi
+fi
 pin_check "$lane" "$name"
 prefix=${name%%-*}
 case $prefix in
@@ -891,6 +949,7 @@ if [ -n "$reserved_task" ]; then
         reserved_context="$reserved_context && export TASKR_DB=$reserved_db"
     fi
     taskr() { "$reserved_cli" "$@"; }
+    [ -z "$mcp_writes" ] || verify_mcp_writes taskr
     reserved_server() {
         # herdr0 checks the hc core before any hc call and exits 3 without one.
         [ "${HERDR_KIT_BACKEND:-}" != hc ] || return 0
@@ -1063,6 +1122,8 @@ case $launch in
     '' | *[!0-9]*) launch=; step_fail "3 (no single '\"launch_id\":<id>' in: $out)" ;;
 esac
 fi
+[ -z "$mcp_writes" ] || taskr set "$task" "mcp_writes=$mcp_writes" >/dev/null \
+    || step_fail '3 (record MCP writes ask)'
 
 # Step 4: export the ids, and forward codex/claude to Codator when it exists.
 # The parts are chained with && and end by setting herdr_launch_ok to the
@@ -1306,6 +1367,6 @@ if [ -n "$push" ] && [ "$kind" = codex ]; then
 fi
 [ -z "$mcp_config" ] || extra=" mcp_config=$mcp_config"
 
-printf 'task=%s launch=%s tab=%s pane=%s%s%s%s%s account=%s%s\n' "$task" "$launch" "$tab" "$pane" "$extra" \
-    "${work_brief:+ work_brief=$work_brief}" "$submit_retry" "${machine:+ machine=$machine}" "${account:-default}" "${drain:+ drain=$drain}"
+printf 'task=%s launch=%s tab=%s pane=%s%s%s%s%s account=%s%s%s\n' "$task" "$launch" "$tab" "$pane" "$extra" \
+    "${work_brief:+ work_brief=$work_brief}" "$submit_retry" "${machine:+ machine=$machine}" "${account:-default}" "${drain:+ drain=$drain}" "${mcp_writes:+ mcp_writes=$mcp_writes}"
 [ -z "$gather" ] || printf 'report=%s\ntaskr close %s --outcome accepted   # or rejected\nherdr tab close %s\n' "$report" "$task" "$tab"
