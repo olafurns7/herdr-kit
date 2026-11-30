@@ -617,6 +617,10 @@ if [ "$radar" -eq 1 ] || [ "$codator" -eq 1 ] || [ "$notifications" -eq 1 ] || [
         mkdir -p "$(dirname "$SKILL_DIR")"
         place_taskr_skill_dir "$tmp/skill" "$SKILL_DIR"
     fi
+    if [ "$fleet" -eq 1 ] || [ "$notifications" -eq 1 ]; then
+        . "$setup_dir/lib/notifications.sh"
+        repair_claude_session_hooks
+    fi
     [ "$fleet" -eq 0 ] || . "$setup_dir/lib/fleet.sh"
     if [ "$herdr_backend" = hc ]; then
         # herdr0 answers as herdr only through the shim directory, which hc
@@ -674,7 +678,7 @@ if [ "$radar" -eq 1 ] || [ "$codator" -eq 1 ] || [ "$notifications" -eq 1 ] || [
                 fi ;;
         esac
     fi
-    [ "$notifications" -eq 0 ] || . "$setup_dir/lib/notifications.sh"
+    [ "$notifications" -eq 0 ] || install_notifications
     if [ "$codator" -eq 1 ]; then
         for wrapper in cdx cdl; do
             place "$setup_dir/bin/$wrapper" "$home_dir/.local/bin/$wrapper" 0755
