@@ -296,7 +296,7 @@ EOF
     DIALOG_SCREEN= STOP_IGNORED= NO_HANDOVER= ACKS= AGENTS_AFTER_WAIT= CALLER_HOST=
     PROMPT_RESULT= PROMPT_VISIBLE= WAIT_RESULTS= GET_STATUSES= ENTER_DELAYS= PROCESS= EXIT_MODAL= DIALOG_TALL=
     LEAD_CODE_MODE= EXPECT_CODE_MODE= COMPACT_WINDOW= CONSENT= DELIVERIES= SIGNAL_IN_CHECK= CLOSE_FAIL= ROOT_LAST= QUIET=
-    expected_settings=
+    mcp_deny_file= expected_extra_denies= expected_settings=
     printf 'case: %s\n' "$name"
 }
 run() {
@@ -309,6 +309,7 @@ run() {
         GET_STATUSES="$GET_STATUSES" HERDR_LEAD_ENTER_DELAYS="$ENTER_DELAYS" STOP_IGNORED="$STOP_IGNORED" NO_HANDOVER="$NO_HANDOVER" ACKS="$ACKS" \
         AGENTS_AFTER_WAIT="$AGENTS_AFTER_WAIT" CALLER_HOST="$CALLER_HOST" PROCESS="$PROCESS" EXIT_MODAL="$EXIT_MODAL" DIALOG_TALL="$DIALOG_TALL" \
         HERDR_LEAD_CODE_MODE="$LEAD_CODE_MODE" EXPECT_CODE_MODE="$EXPECT_CODE_MODE" HERDR_LEAD_COMPACT_WINDOW="$COMPACT_WINDOW" CONSENT="$CONSENT" \
+        HERDR_MCP_WRITE_DENY="$mcp_deny_file" \
         DELIVERIES="$DELIVERIES" SIGNAL_IN_CHECK="$SIGNAL_IN_CHECK" CLOSE_FAIL="$CLOSE_FAIL" ROOT_LAST="$ROOT_LAST" QUIET="$QUIET" HERDR_TEST_AGENT_TMP_BASE="$agent_tmp_base" TMPDIR=/caller/tmp EXPECT_TMPDIR="$agent_tmp_dir" \
         sh "$repo_dir/bin/herdr-lead" "$@" >"$case_dir/out" 2>"$case_dir/err" || rc=$?
 }
@@ -320,8 +321,11 @@ default_lead_settings() {
     printf '%s\n' '{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":250000,"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}'
 }
 expect_start_argv() {
-    denied=$1 strict=$2
+    denied=$1 mcp_mode=$2
     shift 2
+    if [ -z "$mcp_mode" ]; then
+        denied="$denied mcp__planetscale__planetscale_execute_write_query mcp__cloudflare-api__execute $expected_extra_denies"
+    fi
     {
         printf '%s\n' agent start orch-example --kind claude --pane wA:p1 --timeout 90000 --
         [ $# -eq 0 ] || printf '%s\n' "$@"
@@ -329,7 +333,7 @@ expect_start_argv() {
             --settings "${expected_settings:-$(default_lead_settings)}" \
             --add-dir "$work"
         for denied_tool in $denied; do printf '%s\n' --disallowedTools "$denied_tool"; done
-        [ -z "$strict" ] || printf '%s\n' "$strict"
+        [ "$mcp_mode" != --strict-mcp-config ] || printf '%s\n' "$mcp_mode"
         printf '%s\n' --mcp-config "$home/.local/state/herdr-orch/lead-push/42/taskr-mcp-7.json" \
             --dangerously-load-development-channels server:taskr
     } >"$case_dir/expected-start-argv"
@@ -775,10 +779,45 @@ has err "herdr-agent-tmp: $agent_tmp_dir must be a directory owned by you, not a
 has err 'herdr-lead: agent temp folder refused'
 [ ! -s "$case_dir/calls" ] || fail "control-plane calls after a refusal: $(cat "$case_dir/calls")"
 
-new_case '--mcp keeps user MCP loading without changing denied tools or the channel'
+new_case '--mcp keeps the channel and applies the default MCP write denies'
 start --mcp
 expect_rc 0
 expect_start_argv 'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case '--mcp adds operator write denies, even with a matching --allow-tool'
+mcp_deny_file="$case_dir/write deny"
+expected_extra_denies=mcp__example__save_record
+printf '# local write tool\n%s' "$expected_extra_denies" >"$mcp_deny_file"
+start --mcp --allow-tool "$expected_extra_denies"
+expect_rc 0
+expect_start_argv 'Agent Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' ''
+
+new_case '--mcp-writes removes the MCP denies and records the ask'
+mcp_deny_file="$case_dir/write deny"
+printf '%s\n' 'mcp__example__save_record' >"$mcp_deny_file"
+start --mcp --mcp-writes 123 --allow-tool Agent
+expect_rc 0
+expect_start_argv 'Workflow ListAgents SendFeedback ReportFindings ScheduleWakeup' mcp-writes
+has out '42 live at 7 (event 9 received and acked) mcp_writes=123'
+grep -F 'mcp_writes=123' "$home"/.local/state/herdr-orch/lead-push/42/lead-start-*.log >/dev/null || fail 'missing ask in start log'
+
+for command in start move; do
+    new_case "strict $command refuses --mcp-writes before any calls or state"
+    run "$command" 42 wA:p1 --worktree "$work" --mcp-writes 123
+    expect_rc 2
+    has err '--mcp-writes requires a non-strict Claude launch'
+    [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+    [ ! -e "$home/.local/state" ] || fail 'created state'
+
+    new_case "$command refuses a malformed MCP write deny file before any calls or state"
+    mcp_deny_file="$case_dir/write deny"
+    printf '%s\n' 'Edit' >"$mcp_deny_file"
+    run "$command" 42 wA:p1 --worktree "$work" --mcp
+    expect_rc 2
+    has err 'invalid or unreadable MCP write deny file'
+    [ ! -s "$case_dir/calls" ] || fail 'made a control-plane call'
+    [ ! -e "$home/.local/state" ] || fail 'created state'
+done
 
 new_case '--plugin turns a listed key true in place and drops strict loading'
 start --plugin posthog@claude-plugins-official
