@@ -259,13 +259,15 @@ whose script exists. Other hooks stay in order.
 
 The repair updates an affected file in place and preserves its mode. A
 `settings.json` symlink is followed only when its target is another scanned
-Claude home's settings file. The installer warns and skips an unresolved
-path, a target outside HOME or outside the scanned settings files, a
-malformed JSON candidate, or duplicates with no existing script. It also
-warns and skips the repair if jq is unavailable. Add the settings path
-relative to HOME to the keep list to opt out, including when homes share it.
-The repair leaves the install record alone. Normal placement can stage
-a settings sidecar for the default home.
+Claude home's settings file. The repair skips unresolved paths, paths outside
+HOME, and files without `herdr-agent-state.sh` silently. It warns and skips a
+candidate linked to a file outside the scanned settings files, malformed JSON,
+or a duplicate set with no existing script. It also warns and skips the repair
+if jq is unavailable. Add the settings path relative to HOME to the keep list
+to opt out, including when homes share it. The repair leaves the install
+record alone. If `~/.claude/settings.json` contains a `herdr-agent-state.sh`
+hook, the installer stages the template beside it instead of replacing the
+file, even when the install record matches.
 
 Reinstalling Herdr's Claude integration per home can add the duplicates again.
 The next `--fleet` run repairs them.

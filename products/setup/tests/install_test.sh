@@ -640,14 +640,27 @@ exec /bin/cp "$@"
             assert target.read_text() == json.dumps(original)
             if shared == 'kept settings':
                 assert 'nothing to keep' not in out
-            else:
+            elif shared == 'dotfiles':
                 assert 'skipping SessionStart repair' in out
+            else:
+                assert 'skipping SessionStart repair' not in out
         else:
             expected = {'hooks': {'SessionStart': legacy[:1]}}
             assert json.loads(settings.read_text()) == expected
             assert json.loads((native / 'settings.json').read_text()) == expected
         link = {'directory': native, 'dotfiles': settings}.get(shared, native / 'settings.json')
         assert link.is_symlink()
+
+    h = case('legacy SessionStart repair skips dotfiles settings without a legacy hook silently')
+    target = h / 'dotfiles/claude-settings.json'
+    original = '{"theme":"dark"}\n'
+    write(target, original)
+    settings = h / '.claude/settings.json'
+    settings.parent.mkdir()
+    settings.symlink_to(target)
+    out = run(h, '--fleet')
+    assert 'skipping SessionStart repair' not in out
+    assert settings.is_symlink() and target.read_text() == original
 
     h = case('legacy SessionStart shared settings keep the first registered script that exists')
     default = h / '.claude'

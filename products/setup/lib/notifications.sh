@@ -24,22 +24,19 @@ repair_claude_session_hooks() (
     for config in "$home_dir/.claude" "$home_dir"/.local/share/codator/claude/*/native; do
         settings=$config/settings.json
         [ -L "$settings" ] || [ -f "$settings" ] || continue
-        if ! resolves_inside_home "${settings#"$home_dir"/}"; then
-            printf 'WARN: skipping SessionStart repair for %s (settings path leaves HOME or cannot be resolved)\n' "$settings" >&2
-            continue
-        fi
+        resolves_inside_home "${settings#"$home_dir"/}" || continue
         # The placement resolver leaves inside_path at the physical regular file.
         target=$inside_path
+        [ -f "$target" ] && grep -Fq 'herdr-agent-state.sh' "$target" || continue
         if [ -L "$settings" ] && ! grep -Fxq -e "$target" "$work_dir/claude-settings-targets"; then
             printf 'WARN: skipping SessionStart repair for %s (symlink target is not a scanned Claude settings file)\n' "$settings" >&2
             continue
         fi
         # Normal placement can stage its template, while this repair owns edits to the legacy settings.
-        if [ "$config" = "$home_dir/.claude" ] && grep -Fq 'herdr-agent-state.sh' "$target"; then
+        if [ "$config" = "$home_dir/.claude" ]; then
             : >"$work_dir/claude-settings-repair-protected"
         fi
         grep -Fxq -e "$target" "$work_dir/kept-targets" && continue
-        grep -Fq 'herdr-agent-state.sh' "$target" || continue
         if ! command -v jq >/dev/null 2>&1; then
             printf 'WARN: jq is required to repair duplicate SessionStart hooks in %s\n' "$target" >&2
             continue
