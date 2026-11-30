@@ -153,7 +153,7 @@ There the only limit is one fact per line.
 Hub relay: the hub shows the tagged lines to the owner word for word, one per
 line. It never shortens, merges or rewrites a lead's line. When it leaves a
 line out, it shows `dropped C3: reason` in its place. The hub refuses an ask
-with a line over 80 characters, or with two facts in one line, and tells the
+with a tagged line over 80 characters, or with two facts in one line, and tells the
 lead to refile it. The lead withdraws the old ask first
 (`taskr answer ASK_ID --withdraw TEXT --as ROOT`) and then files a new ask.
 One channel: the ledger ask comes first (the lead's ask, or the hub's own on

@@ -92,8 +92,8 @@ notes summarize context and link ask IDs. A choice is a structured ask:
 `taskr ask --owner --as ROOT --question '{"question":"Merge herdr-kit #12?","options":[{"label":"A: Merge now"},{"label":"B: Merge after CI","recommended":true},{"label":"C: Hold","description":"keep it open"}]}'`
 (2-4 options in their natural order, labels up to 60 characters, at most one recommended and
 never moved first, optional `header` and `multiSelect`). Start labels with `A: `, `B: `,
-and so on. taskr-tui prepends the selection key to the full label in the answer,
-for example `B: B: Merge after CI — note`.
+and so on. The owner can pick in taskr-tui and add a note. The answer arrives
+as text, for example `B: Merge after CI — note`.
 Every owner ask puts its facts in short tagged lines; see [Owner ask format](references/orchestrator.md#owner-ask-format).
 Glance red means open owner asks
 only; sound is blocking-only, badges count all. `set ROOT glance.state=parked`

@@ -13,6 +13,12 @@ pub(crate) struct Opt {
     pub recommended: bool,
 }
 
+impl Opt {
+    pub(crate) fn label_without_key(&self) -> Option<&str> {
+        self.text.strip_prefix(self.key)?.strip_prefix(": ")
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) struct Parsed {
     /// The ask without its option list: what comes before it, then what comes after.
@@ -29,29 +35,41 @@ pub(crate) fn parse(a: &Need) -> Parsed {
     let Some(q) = &a.question else {
         return parse_text(&a.text);
     };
-    // Q1's summary is `[context ][header: ]question (A) label; (B) label`: drop that known
-    // tail, never `(A)` found in the prose.
-    let tail = q
+    let options: Vec<Opt> = q
         .options
         .iter()
         .zip('A'..)
-        .map(|(o, key)| format!("({key}) {}", o.label))
-        .collect::<Vec<_>>()
-        .join("; ");
-    let context = a.text.strip_suffix(tail.as_str()).unwrap_or(&a.text);
+        .map(|(o, key)| Opt {
+            key,
+            text: o.label.clone(),
+            description: o.description.clone(),
+            recommended: o.recommended,
+        })
+        .collect();
+    // Older ledger entries also prefix options that already carry their own key.
+    let tail = |legacy: bool| {
+        options
+            .iter()
+            .map(|o| {
+                if o.label_without_key().is_some() && !legacy {
+                    o.text.clone()
+                } else {
+                    format!("({}) {}", o.key, o.text)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let current_context = a.text.strip_suffix(tail(false).as_str());
+    // A legacy marker can look like the last word of the question, and vice versa.
+    let context = current_context
+        .filter(|text| text.trim_end().ends_with(q.question.trim_end()))
+        .or_else(|| a.text.strip_suffix(tail(true).as_str()))
+        .or(current_context)
+        .unwrap_or(&a.text);
     Parsed {
         context: context.trim().to_string(),
-        options: q
-            .options
-            .iter()
-            .zip('A'..)
-            .map(|(o, key)| Opt {
-                key,
-                text: o.label.clone(),
-                description: o.description.clone(),
-                recommended: o.recommended,
-            })
-            .collect(),
+        options,
         structured: true,
         multi: q.multi_select,
     }
@@ -71,7 +89,13 @@ pub(crate) fn answer(options: &[Opt], picked: &[usize], note: &str) -> String {
     let mut out = picked
         .iter()
         .filter_map(|&i| options.get(i))
-        .map(|o| format!("{}: {}", o.key, o.text))
+        .map(|o| {
+            if o.label_without_key().is_some() {
+                o.text.clone()
+            } else {
+                format!("{}: {}", o.key, o.text)
+            }
+        })
         .collect::<Vec<_>>()
         .join("; ");
     if !note.trim().is_empty() {
@@ -255,5 +279,30 @@ mod tests {
             "B: Keys — rotate them monthly"
         );
         assert_eq!(answer(&p.options, &[0, 2], "  "), "A: OAuth; C: SSO");
+    }
+
+    #[test]
+    fn lettered_labels_keep_their_key_across_summary_formats() {
+        let mut ask = structured(true);
+        let options = &mut ask.question.as_mut().unwrap().options;
+        options[0].label = "A: OAuth".into();
+        options[2].label = "B: SSO".into();
+
+        for tail in [
+            "A: OAuth; (B) Keys; (C) B: SSO",
+            "(A) A: OAuth; (B) Keys; (C) B: SSO",
+        ] {
+            ask.text = format!("Rollout is next. Auth: Which sign-in? {tail}");
+            let parsed = parse(&ask);
+            assert_eq!(parsed.context, "Rollout is next. Auth: Which sign-in?");
+            assert_eq!(
+                answer(&parsed.options, &[0, 1, 2], "soon"),
+                "A: OAuth; B: Keys; C: B: SSO — soon"
+            );
+        }
+
+        ask.question.as_mut().unwrap().question = "Confirm (A)".into();
+        ask.text = "Auth: Confirm (A) A: OAuth; (B) Keys; (C) B: SSO".into();
+        assert_eq!(parse(&ask).context, "Auth: Confirm (A)");
     }
 }
