@@ -10,6 +10,10 @@
     {"id": 30, "name": "another-campaign"},
     {"record": "daemon"}
   ],
+  "owner_asks_extra": [
+    {"record":"event","id":140,"task_id":30,"task_name":"another-campaign","kind":"ask","created_at":"2026-01-06T00:00:00Z","answered_by":141,"answer":"B: After the test","summary":"Schedule the fixtures?","data":{"owner":true,"blocking":false,"question":{"question":"Schedule the fixtures?","options":[{"label":"Before the test"},{"label":"After the test","recommended":true}],"multiSelect":false}}}
+  ],
+  "answer_extra": {"record":"event","id":141,"task_id":30,"kind":"answer","related_event_id":140,"created_at":"2026-01-06T00:05:00Z","summary":"B: After the test","data":{"owner":true}},
   "events": [
     {"record":"event","id":100,"task_id":21,"kind":"ask","created_at":"2026-01-05T00:00:00Z","answered_by":112,"summary":"Technical choice for example.com?","data":{"owner":true,"blocking":true,"question":{"question":"Technical choice for example.com?","options":[{"label":"Keep current"},{"label":"B: Add the flag","recommended":true}],"multiSelect":false}}},
     {"record":"event","id":101,"task_id":10,"kind":"message","recipient_task_id":21,"created_at":"2026-01-05T00:01:00Z","data":{"text":"Please build the fixture."}},

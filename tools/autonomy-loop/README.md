@@ -22,11 +22,12 @@ workflow.
 
 Use Python 3.9 or later and a taskr CLI with JSON reads. Work from a clean
 checkout and keep the run directory private. The JSON can contain live ask
-and answer text. Choose the root IDs and dates for the actual run. Omitting
-`--root` selects all known taskr roots, and repeating it selects a subset. The
-hub root is also read for message evidence. Including it in the selection
-counts all traffic directly to or from the hub. For an all-roots run with a large
-ledger, allow time for the CLI to page through each root's log.
+and answer text. Choose the hub root ID and dates for the actual run. Owner
+asks always come from all roots via `taskr --json asks --owner --all --limit 0`.
+The report keeps the split by asking root. Use `--root` once per campaign
+when measuring only those campaigns' traffic to and from the hub. For the
+weekly review, omit `--root` to include all hub traffic and reversal signals.
+Allow time for the CLI to page through the required logs.
 
 This example uses one folder for the measured UTC week. Keep the same location
 for each weekly batch so a completed week uses its existing verified output.
@@ -37,7 +38,7 @@ run="$HOME/autonomy-loop/runs/2026-W02"
 stage="$run/2026-W02"
 baseline="$run.baseline.json"
 mkdir -p "$stage"
-python3 -B tools/autonomy-loop/collect.py --hub 10 --root 20 \
+python3 -B tools/autonomy-loop/collect.py --hub 10 \
   --start 2026-01-05T00:00:00Z --end 2026-01-12T00:00:00Z > "$run/collect.json"
 ```
 
@@ -62,11 +63,12 @@ The outgoing message is a restatement when the recipient is in the asking
 root, and a delivery when the answer went to another root. An incoming
 message explicitly citing its own filed ask counts as a restatement.
 A `MERGE-READY` followed by a hub ask on the same PR within an hour is an ask
-request. Status and instruction counts use message prefixes. Unmatched
-messages are reported as unknown. These are repeatable heuristics. They can
-miss unmarked messages, messages that precede the recorded answer and words
-passed on from the owner's pane. The collector reads ledger messages, and
-has no data on Inbox sends or actual work time lost waiting.
+request. Status and instruction counts use message prefixes, including
+hourly reports and replies after campaign routing headers. Unmatched
+messages are reported as unknown. These heuristics can miss unmarked
+messages, messages that precede the recorded answer and words passed on
+from the owner's pane. The collector has no data on actual work time lost
+waiting. Inbox sends come from a separate input during the trial.
 
 A reversal uses a superseding owner answer that changes the previous
 selection or free-text decision, or a `revoke` of the recorded approval.
@@ -140,19 +142,34 @@ to document any independent revert check separately.
 
 Run `collect.py` with the same hub and owner-selected campaign root for the
 seven days before the change and the seven days beginning at the change.
+Pass `--inbox-log PATH` on both collections to count sent owner Inbox messages.
+The file is JSONL, with one message per line, an ISO-8601 `time` with an offset,
+and optional `track` and `stream` fields. The collector counts every in-window
+line once, breaks out counts by UTC date and track, and uses `untracked`
+when a track is absent. A collection without the file leaves Inbox counts
+unavailable.
+
 Use the same labeling strategy on both sides. The compare command checks
-root selection and window alignment, then puts both sets of tallies in one
-JSON file.
+root selection and window alignment, then puts both sets of tallies and
+trial verdicts in one JSON file.
 
 ```sh
 python3 -B tools/autonomy-loop/collect.py --compare before.json after.json > trial.json
 ```
 
-Read owner asks by kind and blocking status, override numerators and
+The report shows the daily means for both windows, using elapsed days
+as the denominator. The date buckets include partial UTC dates at the
+edges of non-midnight windows. The reference baselines are 172 owner asks
+and 267 owner Inbox messages per day. Each after-window count is `MET`
+below 40 asks or 60 Inbox messages, `MISSED` at or above its target, and
+`STOP` at 60 asks or 90 Inbox messages or more. A daily mean or any
+observed UTC date can trip a threshold. The report lists the dates that
+cross each threshold. A missing Inbox file leaves that verdict unavailable.
+
+Also read owner asks by kind and blocking status, override numerators and
 denominators, both directions of hub message traffic by class and p90
-answer time. Include the absolute counts and the chosen windows when
-reporting the trial. A change in the unknown-message share or the share of
-asks with recorded options can affect the comparison.
+answer time. Include the absolute counts, unknown-message share and chosen
+windows when reporting the trial.
 
 To automate the cadence, the owner can install a weekly job in their
 scheduler that runs the collection command on the previous UTC Monday to

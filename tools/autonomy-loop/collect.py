@@ -33,15 +33,20 @@ REFERENCES = re.compile(r"\b(?:owner[_ -])?(?:ask|answer)(?:\s+id)?[ #:]*([1-9]\
 BARE_EVENT_IDS = re.compile(r"(?<![#\w])\d{6,}\b")
 PRS = re.compile(r"(?:#|\bPR )([1-9]\d*)\b", re.I)
 STATUS_PREFIX = re.compile(
-    r"^\s*(?:(?:KEY|STATUS|progress|FYI|result|update|validation|receipt)\b|"
-    r"done\b|ready\b|re:|re \d+\b)", re.I
+    r"^\s*(?:KEY|STATUS|progress|FYI|result|update|validation|receipt|correction|"
+    r"done|ready|verified|checked|merged|landed|live check)\b", re.I
 )
 INSTRUCTION_PREFIX = re.compile(
     r"^\s*(?:please|start|resume|run|use|hold|stop|do|keep|instruction|proceed|continue)\b", re.I
 )
+ROUTING_PREFIX = re.compile(
+    r"^\s*(?:[\w-]+\s+(?:(?:->\s+[\w-]+|\d+)\s+)?)?\d+:\d+(?::\d+)?Z?\b[: ,.]*", re.I
+)
+REPORT_PREFIX = re.compile(r"^\s*(?:[\w-]+\s+)?(?:hourly\b|re(?=:|\s+\d+\b))", re.I)
 HOUR = timedelta(hours=1)
 FOLLOWUP = timedelta(hours=6)
 PAGE_SIZE = 1000
+TRIAL_LIMITS = {"owner_asks": (172, 40, 60), "owner_inbox_messages": (267, 60, 90)}
 OUTCOMES = ("recommended", "other_option", "own_words", "withdrawn", "open")
 MESSAGE_CLASSES = ("status", "delivery", "restatement", "instruction", "ask_request", "unknown")
 REVERT = re.compile(r"^Reverted (" + "|".join(KINDS) + r"): \S", re.I)
@@ -77,19 +82,30 @@ def root_map(rows):
     return roots
 
 
-def read_log(root, lo, hi, read=taskr):
-    """Page backwards by event ID. The trailer tells us whether an older page exists."""
-    cursor = []
+def read_log(task, lo, hi, read=taskr, *, first_ask=None):
+    """Page campaign traffic backwards or a single asker's answer history forwards."""
+    forward = first_ask is not None
+    flag, trailer = ("--since", "next") if forward else ("--before", "before")
+    cursor = [flag, first_ask - 1] if forward else []
+    scope = [] if forward else ["--tree"]
     while True:
-        rows = read("log", root, "--tree", "--limit", PAGE_SIZE, *cursor)
+        rows = read("log", task, *scope, "--limit", PAGE_SIZE, *cursor)
         events = [row for row in rows if row.get("record") == "event"]
+        page_end = None
         for row in events:
-            if lo <= instant(row["created_at"]) < hi:
+            at = instant(row["created_at"])
+            if lo <= at < hi:
                 yield row
-        older = next((row["before"] for row in rows if "older" in row), None)
-        if older is None or max(instant(row["created_at"]) for row in events) < lo:
+            page_end = at if page_end is None else max(page_end, at)
+        if page_end is None or (page_end >= hi if forward else page_end < lo):
             return
-        cursor = ["--before", older]
+        next_id = next((row[trailer] for row in rows if trailer in row), None)
+        # Some taskr JSON builds omit the trailer even when they return a full page.
+        if next_id is None and len(events) == PAGE_SIZE:
+            next_id = (max if forward else min)(row["id"] for row in events)
+        if next_id is None:
+            return
+        cursor = [flag, next_id]
 
 
 def owner_ask(event):
@@ -155,7 +171,9 @@ def outcome(event, answer):
 def message_class(event, hub, other_root, asks, hub_asks_by_pr, answers, related):
     at = instant(event["created_at"])
     outgoing = event["task_id"] == hub
-    body = data(event).get("text") or event_text(event)
+    original = data(event).get("text") or event_text(event)
+    body = ROUTING_PREFIX.sub("", original, count=1)
+    body = ROUTING_PREFIX.sub("", body, count=1)
     explicit = {int(match) for match in REFERENCES.findall(body)}
     if outgoing:
         ids = explicit | {int(match) for match in BARE_EVENT_IDS.findall(body)}
@@ -181,20 +199,22 @@ def message_class(event, hub, other_root, asks, hub_asks_by_pr, answers, related
                 for pr in pr_ids for ask in hub_asks_by_pr.get(pr, [])
             ):
                 return "ask_request"
-    if STATUS_PREFIX.match(body):
+    if REPORT_PREFIX.match(body) or STATUS_PREFIX.match(body):
         return "status"
     if outgoing and INSTRUCTION_PREFIX.match(body):
         return "instruction"
     return "unknown"
 
 
-def measure(events, roots, selected, hub, start, end):
+def measure(events, roots, selected, hub, start, end, owner_ids=None):
     selected = set(selected)
     cutoff = end + FOLLOWUP
     events = {row["id"]: {**row, "root": roots[row["task_id"]]} for row in events}
     links = defaultdict(list)
     answers = {}
     asks = {key: row for key, row in events.items() if owner_ask(row)}
+    if owner_ids is None:
+        owner_ids = asks.keys()
     hub_asks_by_pr = defaultdict(list)
     for row in asks.values():
         if row["root"] == hub:
@@ -216,7 +236,7 @@ def measure(events, roots, selected, hub, start, end):
     for row in sorted(events.values(), key=lambda item: item["id"]):
         if not in_window(row):
             continue
-        if row["id"] in asks and row["root"] in selected:
+        if row["id"] in owner_ids:
             owner_rows.append(ask_row(row, links[row["id"]]))
         if row["kind"] == "message":
             peer = message_peer(row, roots, hub)
@@ -234,7 +254,7 @@ def measure(events, roots, selected, hub, start, end):
     report = {
         "schema": 1, "start": timestamp(start), "end": timestamp(end),
         "answer_cutoff": timestamp(cutoff), "roots": sorted(selected), "hub": hub,
-        "asks": owner_rows, "messages": messages, "signals": signals,
+        "asks": owner_rows, "messages": messages, "signals": signals, "owner_inbox": None,
     }
     report["tallies"] = tallies(report)
     return report
@@ -325,8 +345,11 @@ def tallies(report):
         by_root_kind[row["root"], row["kind"]].append(row)
     for row in report["messages"]:
         messages[row["peer_root"]][row["direction"], row["class"]] += 1
+    dates = utc_days(instant(report["start"]), instant(report["end"]))
+    by_day = Counter(instant(row["created_at"]).date().isoformat() for row in report["asks"])
     return {
         "owner_asks": counts(report["asks"]),
+        "owner_asks_by_utc_day": {day: by_day[day] for day in dates},
         "by_kind": {kind: counts(rows) for kind, rows in sorted(by_kind.items())},
         "by_root": {
             str(root): {
@@ -337,7 +360,7 @@ def tallies(report):
                     name: counts([row for row in by_root[root] if row["blocking"] == blocking])
                     for name, blocking in (("blocking", True), ("nonblocking", False))
                 },
-            } for root in report["roots"]
+            } for root in sorted(by_root.keys() | set(report["roots"]))
         },
         "hub_messages": {
             direction: {kind: sum(count[direction, kind] for count in messages.values())
@@ -353,19 +376,46 @@ def tallies(report):
     }
 
 
-def collect(start, end, hub, requested, read=taskr):
+def collect(start, end, hub, requested, read=taskr, inbox_log=None):
+    owner_rows = {
+        row["id"]: row for row in read("asks", "--owner", "--all", "--limit", 0)
+        if start - HOUR <= instant(row["created_at"]) < end + FOLLOWUP
+    }
     roots = root_map(read("status", "--all"))
     selected = set(requested) if requested else set(roots.values())
     if not (selected | {hub}) <= set(roots.values()):
         raise ValueError("--hub and --root must be taskr root IDs")
     logs = {
-        row["id"]: row for root in sorted(selected | {hub})
+        row["id"]: row for root in sorted(selected)
         for row in read_log(root, start - HOUR, end + FOLLOWUP, read)
     }
+    # Each answer is written on the task that filed the ask. Read only the
+    # relevant part of those tasks' logs when their campaign traffic is excluded.
+    first_asks = {}
+    for row in owner_rows.values():
+        task = row["task_id"]
+        if roots[task] not in selected:
+            first_asks[task] = min(row["id"], first_asks.get(task, row["id"]))
+    logs.update({
+        row["id"]: row for task, first in first_asks.items()
+        for row in read_log(task, start - HOUR, end + FOLLOWUP, read, first_ask=first)
+        if row["kind"] == "answer"
+    })
+    logs.update(owner_rows)
+    tasks_seen = {row["task_id"] for row in logs.values()}
+    tasks_seen.update(row["recipient_task_id"] for row in logs.values()
+                      if row["kind"] == "message" and row.get("recipient_task_id"))
+    if tasks_seen - roots.keys():
+        # A lane can be registered after the initial status read, while logs are paging.
+        roots = root_map(read("status", "--all"))
+    missing = tasks_seen - roots.keys()
+    if missing:
+        raise ValueError(f"taskr status is missing log tasks: {sorted(missing)}")
     # A reversal can refer to an ask and an answer from before the measurement window.
     for row in list(logs.values()):
         previous = data(row).get("supersedes_answer_id")
-        if row["kind"] != "answer" or not previous or not start <= instant(row["created_at"]) < end:
+        if (row["kind"] != "answer" or not previous or roots[row["task_id"]] not in selected
+                or not start <= instant(row["created_at"]) < end):
             continue
         for ref in (previous, row["related_event_id"]):
             if ref not in logs:
@@ -375,7 +425,63 @@ def collect(start, end, hub, requested, read=taskr):
                     for event in read("log", root, "--tree", "--since", ref - 1, "--before", ref + 1)
                     if event.get("record") == "event" and event["id"] == ref
                 })
-    return measure(logs.values(), roots, selected, hub, start, end)
+    report = measure(logs.values(), roots, selected, hub, start, end, owner_rows.keys())
+    if inbox_log is not None:
+        report["owner_inbox"] = inbox_counts(inbox_log, start, end)
+    return report
+
+
+def utc_days(start, end):
+    day = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    days = []
+    while day < end:
+        days.append(day.date().isoformat())
+        day += timedelta(days=1)
+    return days
+
+
+def inbox_counts(path, start, end):
+    dates = utc_days(start, end)
+    daily = Counter()
+    tracks = defaultdict(Counter)
+    with path.open(encoding="utf-8") as lines:
+        for line_no, line in enumerate(lines, 1):
+            try:
+                row = json.loads(line)
+                at = instant(row["time"])
+                track = row.get("track")
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise ValueError(f"{path.name}:{line_no}: invalid Inbox line ({error})") from error
+            if start <= at < end:
+                day = at.date().isoformat()
+                daily[day] += 1
+                tracks[str(track) if track is not None else "untracked"][day] += 1
+    return {
+        "by_utc_day": {day: daily[day] for day in dates},
+        "by_track": {track: {day: counts[day] for day in dates}
+                     for track, counts in sorted(tracks.items())},
+    }
+
+
+def trial_metric(before, after, duration_days, limits):
+    baseline, target, stop = limits
+    before_mean = sum(before.values()) / duration_days if before is not None else None
+    after_mean = sum(after.values()) / duration_days if after is not None else None
+    stop_days = [day for day, count in (after or {}).items() if count >= stop]
+    missed_days = [day for day, count in (after or {}).items() if count >= target]
+    verdict = None
+    if after_mean is not None:
+        if after_mean >= stop or stop_days:
+            verdict = "STOP"
+        elif after_mean >= target or missed_days:
+            verdict = "MISSED"
+        else:
+            verdict = "MET"
+    return {
+        "baseline_per_day": baseline, "target_under_per_day": target, "stop_at_per_day": stop,
+        "before_daily_mean": before_mean, "after_daily_mean": after_mean,
+        "verdict": verdict, "missed_target_utc_days": missed_days, "stop_utc_days": stop_days,
+    }
 
 
 def compare(before, after):
@@ -386,10 +492,24 @@ def compare(before, after):
     end = instant(after["end"])
     if split != instant(after["start"]) or not start < split < end or split - start != end - split:
         raise ValueError("trial inputs must cover adjacent windows of equal length")
+
+    def daily(report):
+        tallied = report["tallies"].get("owner_asks_by_utc_day")
+        if tallied is None:
+            raise ValueError("recollect both windows with this version to get all-roots daily asks")
+        inbox = report.get("owner_inbox")
+        return {"owner_asks": tallied, "owner_inbox_messages": inbox["by_utc_day"] if inbox else None}
+
+    before_daily, after_daily = daily(before), daily(after)
+    duration_days = (split - start) / timedelta(days=1)
     return {
         "hub": before["hub"], "roots": before["roots"],
-        "before": {key: before[key] for key in ("start", "end", "tallies")},
-        "after": {key: after[key] for key in ("start", "end", "tallies")},
+        "before": {key: before.get(key) for key in ("start", "end", "tallies", "owner_inbox")},
+        "after": {key: after.get(key) for key in ("start", "end", "tallies", "owner_inbox")},
+        "trial": {
+            metric: trial_metric(before_daily[metric], after_daily[metric], duration_days, limits)
+            for metric, limits in TRIAL_LIMITS.items()
+        },
     }
 
 
@@ -398,7 +518,8 @@ def main():
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--hub", type=int)
-    parser.add_argument("--root", type=int, action="append", help="repeat to select campaign roots")
+    parser.add_argument("--root", type=int, action="append", help="repeat to select hub traffic peers")
+    parser.add_argument("--inbox-log", type=Path, help="optional JSONL of sent owner Inbox messages")
     parser.add_argument("--start", help="inclusive timestamp with UTC offset")
     parser.add_argument("--end", help="exclusive timestamp with UTC offset")
     args = parser.parse_args()
@@ -408,6 +529,8 @@ def main():
         print("collect self-test: ok")
         return
     if args.compare:
+        if args.inbox_log:
+            parser.error("--inbox-log belongs on each collection command")
         before, after = (json.loads(path.read_text(encoding="utf-8")) for path in args.compare)
         print(json.dumps(compare(before, after), indent=2, ensure_ascii=False))
         return
@@ -416,7 +539,8 @@ def main():
     start, end = instant(args.start), instant(args.end)
     if start >= end:
         raise ValueError("--start must precede --end")
-    print(json.dumps(collect(start, end, args.hub, args.root), indent=2, ensure_ascii=False))
+    report = collect(start, end, args.hub, args.root, inbox_log=args.inbox_log)
+    print(json.dumps(report, indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":
