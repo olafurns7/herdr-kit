@@ -1,0 +1,6 @@
+{"time":"2026-01-04T23:59:59Z","track":"example"}
+{"time":"2026-01-05T00:00:00Z","track":"example","stream":"owner"}
+{"time":"2026-01-05T08:30:00+01:00","track":"example"}
+{"time":"2026-01-06T23:45:00-02:00","track":"maintenance","stream":"owner"}
+{"time":"2026-01-11T23:59:59Z","stream":"owner"}
+{"time":"2026-01-12T00:00:00Z","track":"example"}

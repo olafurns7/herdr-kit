@@ -30,5 +30,6 @@ done
 (cd products/setup && HOME="$work/setup-home" INSTALL_SH=dash dash tests/install_test.sh)
 (cd products/setup && node tests/taskr_hook_test.mjs)
 python3 -B products/setup/tests/herdr0_test.py
+for script in collect verify; do python3 -B "tools/autonomy-loop/$script.py" --selftest; done
 (cd products/setup && sh tests/privacy_check.sh)
 echo "kit-gate: ok"
