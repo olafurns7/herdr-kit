@@ -1,0 +1,35 @@
+{
+  "start": "2026-01-05T00:00:00Z",
+  "end": "2026-01-12T00:00:00Z",
+  "hub": 10,
+  "roots": [20],
+  "status": [
+    {"id": 10, "name": "hub"},
+    {"id": 20, "name": "campaign"},
+    {"id": 21, "name": "worker", "parent_id": 20},
+    {"id": 30, "name": "another-campaign"},
+    {"record": "daemon"}
+  ],
+  "events": [
+    {"record":"event","id":100,"task_id":21,"kind":"ask","created_at":"2026-01-05T00:00:00Z","answered_by":112,"summary":"Technical choice for example.com?","data":{"owner":true,"blocking":true,"question":{"question":"Technical choice for example.com?","options":[{"label":"Keep current"},{"label":"B: Add the flag","recommended":true}],"multiSelect":false}}},
+    {"record":"event","id":101,"task_id":10,"kind":"message","recipient_task_id":21,"created_at":"2026-01-05T00:01:00Z","data":{"text":"Please build the fixture."}},
+    {"record":"event","id":102,"task_id":21,"kind":"message","recipient_task_id":10,"created_at":"2026-01-05T00:02:00Z","data":{"text":"Owner ask 100 filed."}},
+    {"record":"event","id":103,"task_id":10,"kind":"ask","created_at":"2026-01-05T00:03:00Z","summary":"Merge example.com #49?","data":{"owner":true}},
+    {"record":"event","id":104,"task_id":21,"kind":"answer","related_event_id":100,"created_at":"2026-01-05T00:04:00Z","summary":"B: Add the flag — after the demo","data":{"owner":true}},
+    {"record":"event","id":105,"task_id":10,"kind":"answer","related_event_id":103,"created_at":"2026-01-05T00:05:00Z","summary":"Go ahead","data":{"owner":true}},
+    {"record":"event","id":106,"task_id":10,"kind":"message","recipient_task_id":20,"created_at":"2026-01-05T00:06:00Z","data":{"text":"Answer 105 came in."}},
+    {"record":"event","id":107,"task_id":10,"kind":"message","recipient_task_id":21,"created_at":"2026-01-05T00:07:00Z","data":{"text":"Confirming answer 104."}},
+    {"record":"event","id":108,"task_id":20,"kind":"ask","created_at":"2026-01-05T00:08:00Z","summary":"Which way should it go?","data":{"owner":true}},
+    {"record":"event","id":109,"task_id":20,"kind":"ask","created_at":"2026-01-05T00:09:00Z","summary":"Schedule the rollout?","data":{"owner":true,"question":{"question":"Schedule the rollout?","options":[{"label":"Tomorrow","recommended":true},{"label":"Hold"}]}}},
+    {"record":"event","id":110,"task_id":20,"kind":"answer","related_event_id":109,"created_at":"2026-01-05T00:10:00Z","summary":"Stale","data":{"owner":false,"withdrawn":true}},
+    {"record":"event","id":111,"task_id":20,"kind":"ask","created_at":"2026-01-05T00:11:00Z","summary":"Approve a preview?","data":{"owner":false}},
+    {"record":"event","id":112,"task_id":21,"kind":"answer","related_event_id":100,"created_at":"2026-01-05T00:12:00Z","summary":"A: Keep current","data":{"owner":true,"supersedes_answer_id":104}},
+    {"record":"event","id":113,"task_id":20,"kind":"note","created_at":"2026-01-05T00:13:00Z","summary":"Reverted technical: removed the example.com flag"},
+    {"record":"event","id":114,"task_id":20,"kind":"message","recipient_task_id":10,"created_at":"2026-01-05T00:14:00Z","data":{"text":"KEY: fixture reached the test environment."}},
+    {"record":"event","id":115,"task_id":30,"kind":"message","recipient_task_id":10,"created_at":"2026-01-05T00:15:00Z","data":{"text":"STATUS: example.com fixture built."}},
+    {"record":"event","id":116,"task_id":21,"kind":"ask","created_at":"2026-01-11T23:59:00Z","summary":"Product direction for the fixture?","data":{"owner":true,"question":{"question":"Product direction for the fixture?","options":[{"label":"Quiet","recommended":true},{"label":"Loud"}]}}},
+    {"record":"event","id":117,"task_id":21,"kind":"answer","related_event_id":116,"created_at":"2026-01-12T00:00:00Z","summary":" — Try a third direction","data":{"owner":true}},
+    {"record":"event","id":118,"task_id":20,"kind":"ask","created_at":"2026-01-12T00:00:00Z","summary":"Schedule another fixture?","data":{"owner":true}},
+    {"record":"event","id":119,"task_id":20,"kind":"message","recipient_task_id":10,"created_at":"2026-01-12T00:00:00Z","data":{"text":"STATUS: after the window."}}
+  ]
+}
