@@ -96,24 +96,21 @@ to document any independent revert check separately.
    `rejected.tsv` forward into the same directory. Both inputs are optional for
    the first run.
 
-2. Capture the baseline before handing off to gather or judge lanes. The
-   baseline goes in a lead-controlled location outside both the staging folder
-   and the watched roots. The verifier fingerprints the checkout and the run
-   directory, skipping the staging folder and Git administrative directories.
-   Pass an extra `--watch PATH` for each rule overlay or other authorized
-   workspace path to include. It compares paths, modes and file contents at
-   the two observations, without following symlinks.
+2. Use the [gather brief](gather.md) for up to three read-only label lanes.
+   Give them disjoint sets of unlabelled asks.
+
+3. The lead copies each gather report's JSON into `labels-1.json` through
+   `labels-3.json` beside `collect.json`. Capture the baseline after writing
+   the labels and before handing off to the judge. Keep the baseline in a
+   lead-controlled location outside staging and the watched roots. The
+   verifier fingerprints the checkout and run directory, skipping staging
+   and Git administrative directories. Pass an extra `--watch PATH` for each
+   rule overlay or other authorized workspace path. The verifier resolves
+   watch roots and records symlinks it encounters inside those roots. Generate
+   the judge input after quote verification.
 
    ```sh
    python3 -B tools/autonomy-loop/verify.py snapshot "$stage" > "$baseline"
-   ```
-
-3. Use the [gather brief](gather.md) for up to three read-only label lanes.
-   Give them disjoint sets of unlabelled asks. The lead writes their reports
-   into `labels-1.json` through `labels-3.json` in staging. Generate the judge
-   input after quote verification.
-
-   ```sh
    python3 -B tools/autonomy-loop/verify.py inputs "$stage" > "$stage/judge-input.json"
    ```
 
@@ -142,12 +139,16 @@ to document any independent revert check separately.
 
 Run `collect.py` with the same hub and owner-selected campaign root for the
 seven days before the change and the seven days beginning at the change.
+Use adjacent windows of whole UTC days. The trial runs from
+`2026-12-08T00:00Z` to `2026-12-15T00:00Z` and uses `2026-12-01T00:00Z`
+to `2026-12-08T00:00Z` as its before window.
 Pass `--inbox-log PATH` on both collections to count sent owner Inbox messages.
-The file is JSONL, with one message per line, an ISO-8601 `time` with an offset,
-and optional `track` and `stream` fields. The collector counts every in-window
-line once, breaks out counts by UTC date and track, and uses `untracked`
-when a track is absent. A collection without the file leaves Inbox counts
-unavailable.
+Repeat the flag for rotated files. Each JSONL line contains one message with
+an ISO-8601 `time` with an offset and optional `track` and `stream` fields.
+The collector counts every in-window line once, breaks out counts by UTC
+date and track, and uses `untracked` when a track is absent. It records the
+combined line count and earliest and latest message times from the supplied
+files.
 
 Use the same labeling strategy on both sides. The compare command checks
 root selection and window alignment, then puts both sets of tallies and
@@ -157,14 +158,19 @@ trial verdicts in one JSON file.
 python3 -B tools/autonomy-loop/collect.py --compare before.json after.json > trial.json
 ```
 
-The report shows the daily means for both windows, using elapsed days
-as the denominator. The date buckets include partial UTC dates at the
-edges of non-midnight windows. The reference baselines are 172 owner asks
-and 267 owner Inbox messages per day. Each after-window count is `MET`
-below 40 asks or 60 Inbox messages, `MISSED` at or above its target, and
-`STOP` at 60 asks or 90 Inbox messages or more. A daily mean or any
-observed UTC date can trip a threshold. The report lists the dates that
-cross each threshold. A missing Inbox file leaves that verdict unavailable.
+The report shows daily means and the UTC dates that cross each threshold.
+The reference baselines are 172 owner asks and 267 owner Inbox messages per
+day. A daily mean or any observed UTC date yields `MISSED` at 40 asks or 60
+Inbox messages, and `STOP` at 60 asks or 90 Inbox messages. Below those
+thresholds, a finished window yields `MET` and an unfinished window yields
+`PENDING`. An unfinished after window uses the elapsed time through
+`collected_at`, the UTC time when collection started, and lists only
+observed dates.
+
+The Inbox verdict includes the log span and coverage for each window. The
+after verdict requires a nonempty log with a first timestamp at or before
+the start and a last timestamp at or after the observed end. For an
+unfinished window, use `collected_at` as the observed end.
 
 Also read owner asks by kind and blocking status, override numerators and
 denominators, both directions of hub message traffic by class and p90

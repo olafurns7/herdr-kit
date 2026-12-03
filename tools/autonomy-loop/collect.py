@@ -377,9 +377,11 @@ def tallies(report):
 
 
 def collect(start, end, hub, requested, read=taskr, inbox_log=None):
+    collected_at = datetime.now(timezone.utc)
+    cutoff = min(end + FOLLOWUP, collected_at)
     owner_rows = {
         row["id"]: row for row in read("asks", "--owner", "--all", "--limit", 0)
-        if start - HOUR <= instant(row["created_at"]) < end + FOLLOWUP
+        if start - HOUR <= instant(row["created_at"]) < cutoff
     }
     roots = root_map(read("status", "--all"))
     selected = set(requested) if requested else set(roots.values())
@@ -387,7 +389,7 @@ def collect(start, end, hub, requested, read=taskr, inbox_log=None):
         raise ValueError("--hub and --root must be taskr root IDs")
     logs = {
         row["id"]: row for root in sorted(selected)
-        for row in read_log(root, start - HOUR, end + FOLLOWUP, read)
+        for row in read_log(root, start - HOUR, cutoff, read)
     }
     # Each answer is written on the task that filed the ask. Read only the
     # relevant part of those tasks' logs when their campaign traffic is excluded.
@@ -398,7 +400,7 @@ def collect(start, end, hub, requested, read=taskr, inbox_log=None):
             first_asks[task] = min(row["id"], first_asks.get(task, row["id"]))
     logs.update({
         row["id"]: row for task, first in first_asks.items()
-        for row in read_log(task, start - HOUR, end + FOLLOWUP, read, first_ask=first)
+        for row in read_log(task, start - HOUR, cutoff, read, first_ask=first)
         if row["kind"] == "answer"
     })
     logs.update(owner_rows)
@@ -426,8 +428,9 @@ def collect(start, end, hub, requested, read=taskr, inbox_log=None):
                     if event.get("record") == "event" and event["id"] == ref
                 })
     report = measure(logs.values(), roots, selected, hub, start, end, owner_rows.keys())
+    report["collected_at"] = timestamp(collected_at)
     if inbox_log is not None:
-        report["owner_inbox"] = inbox_counts(inbox_log, start, end)
+        report["owner_inbox"] = inbox_counts(inbox_log, start, end, collected_at=collected_at)
     return report
 
 
@@ -440,47 +443,94 @@ def utc_days(start, end):
     return days
 
 
-def inbox_counts(path, start, end):
+def inbox_counts(paths, start, end, *, collected_at=None):
+    if isinstance(paths, Path):
+        paths = [paths]
     dates = utc_days(start, end)
+    count_until = min(end, collected_at) if collected_at is not None else end
     daily = Counter()
     tracks = defaultdict(Counter)
-    with path.open(encoding="utf-8") as lines:
-        for line_no, line in enumerate(lines, 1):
-            try:
-                row = json.loads(line)
-                at = instant(row["time"])
-                track = row.get("track")
-            except (ValueError, KeyError, TypeError, AttributeError) as error:
-                raise ValueError(f"{path.name}:{line_no}: invalid Inbox line ({error})") from error
-            if start <= at < end:
-                day = at.date().isoformat()
-                daily[day] += 1
-                tracks[str(track) if track is not None else "untracked"][day] += 1
+    line_count, first, last = 0, None, None
+    for path in paths:
+        with path.open(encoding="utf-8") as lines:
+            for line_no, line in enumerate(lines, 1):
+                try:
+                    row = json.loads(line)
+                    at = instant(row["time"])
+                    track = row.get("track")
+                except (ValueError, KeyError, TypeError, AttributeError) as error:
+                    raise ValueError(f"{path.name}:{line_no}: invalid Inbox line ({error})") from error
+                line_count += 1
+                first = min(first, at) if first is not None else at
+                last = max(last, at) if last is not None else at
+                if start <= at < count_until:
+                    day = at.date().isoformat()
+                    daily[day] += 1
+                    tracks[str(track) if track is not None else "untracked"][day] += 1
     return {
+        "line_count": line_count,
+        "first_time": timestamp(first) if first is not None else None,
+        "last_time": timestamp(last) if last is not None else None,
         "by_utc_day": {day: daily[day] for day in dates},
         "by_track": {track: {day: counts[day] for day in dates}
                      for track, counts in sorted(tracks.items())},
     }
 
 
-def trial_metric(before, after, duration_days, limits):
+def trial_metric(before, after, duration_days, limits, *, elapsed_days=None):
     baseline, target, stop = limits
+    after_days = duration_days if elapsed_days is None else elapsed_days
     before_mean = sum(before.values()) / duration_days if before is not None else None
-    after_mean = sum(after.values()) / duration_days if after is not None else None
+    after_mean = sum(after.values()) / after_days if after is not None and after_days else None
     stop_days = [day for day, count in (after or {}).items() if count >= stop]
     missed_days = [day for day, count in (after or {}).items() if count >= target]
     verdict = None
+    if after is not None:
+        verdict = "MET" if elapsed_days is None else "PENDING"
     if after_mean is not None:
         if after_mean >= stop or stop_days:
             verdict = "STOP"
         elif after_mean >= target or missed_days:
             verdict = "MISSED"
-        else:
-            verdict = "MET"
     return {
         "baseline_per_day": baseline, "target_under_per_day": target, "stop_at_per_day": stop,
         "before_daily_mean": before_mean, "after_daily_mean": after_mean,
         "verdict": verdict, "missed_target_utc_days": missed_days, "stop_utc_days": stop_days,
+    }
+
+
+def trial_window(report, start, observed_end):
+    days = set(utc_days(start, observed_end))
+    tallies = dict(report["tallies"])
+    if "owner_asks_by_utc_day" not in tallies:
+        raise ValueError("recollect both windows with this version to get all-roots daily asks")
+
+    def observed(counts):
+        return {day: count for day, count in counts.items() if day in days}
+
+    tallies["owner_asks_by_utc_day"] = observed(tallies["owner_asks_by_utc_day"])
+    inbox = report.get("owner_inbox")
+    if inbox is not None:
+        inbox = {
+            **inbox, "by_utc_day": observed(inbox["by_utc_day"]),
+            "by_track": {track: observed(counts) for track, counts in inbox["by_track"].items()},
+        }
+    return {
+        "start": report["start"], "end": report["end"], "collected_at": report.get("collected_at"),
+        "tallies": tallies, "owner_inbox": inbox,
+    }
+
+
+def inbox_span(inbox, start, end):
+    fields = ("line_count", "first_time", "last_time")
+    if inbox is None or any(key not in inbox for key in fields):
+        return None
+    return {
+        **{key: inbox[key] for key in fields},
+        "covers_window": bool(
+            inbox["line_count"] and instant(inbox["first_time"]) <= start
+            and instant(inbox["last_time"]) >= end
+        ),
     }
 
 
@@ -489,26 +539,40 @@ def compare(before, after):
         raise ValueError("trial inputs must have the same schema, roots and hub")
     start = instant(before["start"])
     split = instant(before["end"])
+    after_start = instant(after["start"])
     end = instant(after["end"])
-    if split != instant(after["start"]) or not start < split < end or split - start != end - split:
+    if any(at != at.replace(hour=0, minute=0, second=0, microsecond=0)
+           for at in (start, split, after_start, end)):
+        raise ValueError("trial window bounds must be at 00:00 UTC")
+    if split != after_start or not start < split < end or split - start != end - split:
         raise ValueError("trial inputs must cover adjacent windows of equal length")
-
-    def daily(report):
-        tallied = report["tallies"].get("owner_asks_by_utc_day")
-        if tallied is None:
-            raise ValueError("recollect both windows with this version to get all-roots daily asks")
-        inbox = report.get("owner_inbox")
-        return {"owner_asks": tallied, "owner_inbox_messages": inbox["by_utc_day"] if inbox else None}
-
-    before_daily, after_daily = daily(before), daily(after)
+    if "collected_at" not in after:
+        raise ValueError("recollect the after window with this version to record collected_at")
+    collected_at = instant(after["collected_at"])
+    observed_end = max(split, min(end, collected_at))
     duration_days = (split - start) / timedelta(days=1)
+    elapsed_days = (observed_end - split) / timedelta(days=1) if collected_at < end else None
+    before_window = trial_window(before, start, split)
+    after_window = trial_window(after, split, observed_end)
+    before_inbox, after_inbox = before_window["owner_inbox"], after_window["owner_inbox"]
+    before_span = inbox_span(before_inbox, start, split)
+    after_span = inbox_span(after_inbox, split, observed_end)
+    inbox = trial_metric(
+        before_inbox["by_utc_day"] if before_span and before_span["covers_window"] else None,
+        after_inbox["by_utc_day"] if after_span and after_span["covers_window"] else None,
+        duration_days, TRIAL_LIMITS["owner_inbox_messages"], elapsed_days=elapsed_days,
+    )
+    inbox.update(before_log_span=before_span, after_log_span=after_span)
     return {
         "hub": before["hub"], "roots": before["roots"],
-        "before": {key: before.get(key) for key in ("start", "end", "tallies", "owner_inbox")},
-        "after": {key: after.get(key) for key in ("start", "end", "tallies", "owner_inbox")},
+        "before": before_window, "after": after_window,
         "trial": {
-            metric: trial_metric(before_daily[metric], after_daily[metric], duration_days, limits)
-            for metric, limits in TRIAL_LIMITS.items()
+            "owner_asks": trial_metric(
+                before_window["tallies"]["owner_asks_by_utc_day"],
+                after_window["tallies"]["owner_asks_by_utc_day"],
+                duration_days, TRIAL_LIMITS["owner_asks"], elapsed_days=elapsed_days,
+            ),
+            "owner_inbox_messages": inbox,
         },
     }
 
@@ -519,7 +583,8 @@ def main():
     parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--hub", type=int)
     parser.add_argument("--root", type=int, action="append", help="repeat to select hub traffic peers")
-    parser.add_argument("--inbox-log", type=Path, help="optional JSONL of sent owner Inbox messages")
+    parser.add_argument("--inbox-log", action="append", type=Path,
+                        help="optional JSONL of sent owner Inbox messages (repeat for rotated files)")
     parser.add_argument("--start", help="inclusive timestamp with UTC offset")
     parser.add_argument("--end", help="exclusive timestamp with UTC offset")
     args = parser.parse_args()

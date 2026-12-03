@@ -1,10 +1,12 @@
 # Judge weekly decision-table proposals
 
-The lead gives one Opus judge the verified `judge-input.json`. Read it and
-write `judge.json` in the assigned weekly staging folder. The judge may propose
-at most three changes for the week. Each accepted proposal becomes a draft
-owner ask after the verification gate. The judge's write scope is
+The lead writes the gather labels beside `collect.json` before taking the
+baseline and gives one Opus judge the verified `judge-input.json`. Read it
+and write `judge.json` in the assigned weekly staging folder. The judge may
+propose at most three changes for the week. Each accepted proposal becomes
+a draft owner ask after the verification gate. The judge's write scope is
 `judge.json` in staging.
+The judge files no owner ask, makes no taskr write and edits no rule file.
 
 - Skip kinds with `unchanged: true`. The previous verdict carries forward.
 - Use `promote` if the kind is eligible in `allowed` and you can state a
@@ -23,7 +25,8 @@ owner ask after the verification gate. The judge's write scope is
   `facts`, and write actionable policy in `rule_text`. For a promotion,
   quote a recommended ask of the kind from its recorded question or
   summary. For a demotion, quote a qualifying signal from its ledger text.
-  Use the quoted event's ID. A verdict of `nothing` may have empty quotes.
+  Quote at least 12 characters or the full text if it is shorter. Use the
+  quoted event's ID. A verdict of `nothing` may have empty quotes.
 - Read `rejected` before proposing. A refusal of the same kind, action and
   exact rule text prevents restaging that text.
 

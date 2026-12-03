@@ -4,7 +4,8 @@ Role is a read-only Haiku gather lane. The lead may use up to three lanes and
 assigns each lane a disjoint list of asks whose collector kind is
 `unlabelled`. Read only that list for this run. Return the JSON below in your
 report so the lead can copy it into your assigned `labels-1.json`,
-`labels-2.json` or `labels-3.json` file.
+`labels-2.json` or `labels-3.json` file beside `collect.json` before taking
+the baseline.
 
 Choose one kind for each ask when the question supports it.
 
@@ -21,7 +22,8 @@ Choose one kind for each ask when the question supports it.
 
 Quote a contiguous, case-sensitive part of the recorded `question` that
 supports the kind. Skip asks with insufficient evidence. Use the ask's
-ledger ID and preserve the quote verbatim.
+ledger ID and preserve the quote verbatim. Quote at least 12 characters
+or the full question if it is shorter.
 
 ```json
 [

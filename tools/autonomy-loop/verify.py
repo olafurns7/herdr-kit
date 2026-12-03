@@ -19,6 +19,7 @@ import collect
 
 MAX_PROPOSALS = 3
 REJECT_COLUMNS = ("kind", "action", "rule_sha256", "owner_event")
+CHECKOUT = Path(__file__).resolve().parents[2]
 
 
 def load(path):
@@ -67,15 +68,18 @@ def snapshot(stage, watch):
         else:
             records[key] = ["special", mode]
 
-    paths = sorted({str(path.absolute()) for path in watch})
+    paths = sorted({str(path.resolve(strict=True)) for path in watch})
     for path in paths:
         visit(Path(path))
     return {"stage": str(stage), "watch": paths, "paths": records}
 
 
 def check_snapshot(stage, before):
-    if str(stage.resolve(strict=True)) != before["stage"]:
+    stage = stage.resolve(strict=True)
+    if str(stage) != before["stage"]:
         raise ValueError("snapshot belongs to another staging folder")
+    if not {str(CHECKOUT), str(stage.parent)} <= set(before["watch"]):
+        raise ValueError("snapshot must watch the checkout root and run directory")
     after = snapshot(stage, map(Path, before["watch"]))
     if before["paths"] != after["paths"]:
         changed = sorted(
@@ -86,7 +90,8 @@ def check_snapshot(stage, before):
 
 
 def quoted(quote, text):
-    return isinstance(quote, str) and bool(quote.strip()) and quote in text
+    return (isinstance(quote, str) and bool(quote.strip())
+            and len(quote) >= min(12, len(text)) and quote in text)
 
 
 def labels(report, submissions):
@@ -200,7 +205,8 @@ def check_quotes(row, asks, signals):
             raise ValueError(f"{row['kind']}: quote missing from ledger event {event_id}")
     needed = {"promote": "ask", "demote": "signal"}.get(row["action"])
     if needed and needed not in matched:
-        raise ValueError(f"{row['kind']}: {row['action']} requires a {needed} quote")
+        quote_type = {"ask": "an ask quote", "signal": "a signal quote"}[needed]
+        raise ValueError(f"{row['kind']}: {row['action']} requires {quote_type}")
 
 
 def verify(report, rules, previous, rejected, rows):
@@ -260,7 +266,7 @@ def weekly_inputs(stage):
     history = top / "previous.json"
     previous = load(history) if history.exists() else {}
     rejected = rejected_rows(top / "rejected.tsv")
-    paths = [stage / f"labels-{lane}.json" for lane in range(1, 4)]
+    paths = [top / f"labels-{lane}.json" for lane in range(1, 4)]
     submissions = [load(path) if path.exists() else [] for path in paths]
     labelled = labels(report, submissions)
     return labelled, rules, previous, rejected
@@ -345,15 +351,20 @@ def main():
         raise ValueError("staging folder must be an existing directory")
     folder = args.folder.resolve(strict=True)
     if args.command == "snapshot":
-        repo = Path(__file__).resolve().parents[2]
-        print(pretty(snapshot(folder, [repo, folder.parent, *args.watch])), end="")
+        print(pretty(snapshot(folder, [CHECKOUT, folder.parent, *args.watch])), end="")
     elif args.command == "inputs":
         report, rules, previous, rejected = weekly_inputs(folder)
         print(pretty({
             "report": report, "kinds": evidence(report, rules, previous), "rejected": rejected,
         }), end="")
     elif args.command == "stage":
-        count = stage_proposals(folder, load(args.baseline))
+        baseline_path = args.baseline.resolve(strict=True)
+        before = load(baseline_path)
+        protected = [folder, *(Path(path) for path in before["watch"])]
+        if any(path.is_relative_to(root) for root in protected
+               for path in (args.baseline.absolute(), baseline_path)):
+            raise ValueError("baseline must be outside staging and watched roots")
+        count = stage_proposals(folder, before)
         print(f"verified {count} owner proposals")
     else:
         refuse(folder, args.kind, args.owner_event)
