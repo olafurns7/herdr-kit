@@ -77,11 +77,11 @@ adjudicator, otherwise escalation. Check and review failures share the contract'
 bounded rework budget. Scope/authority changes, exhausted rework and uncertain
 external effects go to the lead; acceptance grants no publication authority.
 
-Routine submitted/ready/done/rework stay audit data under an enabled work loop;
-do not relay them repeatedly through lead and hub. Final acceptance and real
-exceptions get short notices with work/revision/run/result IDs, reason and report
-pointer. Inspect proof and review, not a prose PASS. Manual/legacy lanes retain
-their existing reports and ask/failure routes.
+Routine submitted/ready/done/rework stay audit data under an enabled work loop.
+Final acceptance and real exceptions produce notices with work/revision/run/result
+IDs, reason and report pointer. Leads keep campaign status in the ledger and follow
+[Messages between layers](https://github.com/olafurns7/herdr-kit/blob/main/products/setup/skills/herdr-orchestration/decisions.md#messages-between-layers).
+Inspect the proof and review. Manual/legacy lanes keep their report and ask routes.
 
 ## Observe and recover
 

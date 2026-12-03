@@ -10,7 +10,7 @@ The plan doc is a taskr document: `taskr doc set <root> plan --file <path>`. It 
 
 ## Waits and recurring checks
 
-Use one blocking command: `taskr wait`, `slotr run`, `gh pr checks --watch`, or `timeout N sh -c 'until COND; do sleep S; done'`; never repeated sleep or poll tool calls. A priority hold or fair-turn wait is normal queued work. Do not cancel or requeue to move up, and do not stop competing holders. Escalate a prolonged resource blocker to the taskr hub.
+Use one blocking command: `taskr wait`, `slotr run`, `gh pr checks --watch`, or `timeout N sh -c 'until COND; do sleep S; done'`; never repeated sleep or poll tool calls. A priority hold or fair-turn wait is normal queued work. Do not cancel or requeue to move up, and do not stop competing holders. Ask the taskr hub for a resource decision when a blocker needs one.
 Run recurring watches and polls as `herdr-loop` in their own shell tab (`launch.md`), never cron, `/loop`, or a scheduled wakeup inside an orchestrator session.
 
 ## Ledger records
@@ -19,7 +19,7 @@ Use the ledger for every campaign so registrations, receipts, questions, plans, 
 
 Record each decision, sha, and next step in the ledger as it lands (`taskr decide`, `taskr set`, `taskr next`). Lane done is not ticket done: when acceptance holds (review READY at a green gated head, or report accepted), the lead runs `taskr work done W --note TEXT` in that same step; `taskr work cancel` drops a ticket. Verdicts and their reasoning stay in the report files; taskr copies each report's text into the ledger when the lane reports it. The scratchpad under `/tmp` does not survive a reboot.
 
-When a lane asks about a dependency the lead cannot settle now, answer at once: ready with what exists; blocked with the named owner and follow-up; or end the turn and re-prompt later with a named follow-up. Never leave a blocking ask unanswered. Route root asks explicitly with `--owner`; a peer root gets `taskr prompt TARGET --as ROOT --text TEXT`.
+When a lane raises a blocker the lead cannot settle now, keep its ask open. Record what is known, the decider and the upstream ask or decision ID in `taskr next`. Answer the lane's ask once when the decision lands. At each settled wait, read `taskr asks --open --tree <root>` and make sure every open blocking ask has a named decider. Route the upstream decision under [Messages between layers](decisions.md#messages-between-layers).
 
 Before reporting done, audit each claim against its evidence (commit, check output, review verdict); cite that evidence in the final report and name what was not verified.
 
@@ -78,13 +78,13 @@ At normal settled waits for a reviewer, including the first wait after you adopt
 
 ## Submitting and collecting
 
-Submit manual briefs/results as taskr's `references/orchestrator.md` specifies; report files are durable. Every campaign keeps its tickets in `taskr work`; the automated loop stays opt-in. For an enabled loop, taskr's [work reference](https://github.com/olafurns7/herdr-kit/blob/main/products/taskr/references/work.md) owns the canonical contract/queue example, stage roles, quiet notices and recovery. Lead/hub approves unassigned work; the local controller claims and launches under installed lane policy. Do not relay routine submitted/ready/done/rework at every level. `herdr-launch` still submits ordinary first briefs with `taskr prompt --file`.
+Submit manual briefs/results as taskr's `references/orchestrator.md` specifies; report files are durable. Every campaign keeps its tickets in `taskr work`; the automated loop stays opt-in. For an enabled loop, taskr's [work reference](https://github.com/olafurns7/herdr-kit/blob/main/products/taskr/references/work.md) owns the canonical contract/queue example, stage roles, quiet notices and recovery. Lead/hub approves unassigned work; the local controller claims and launches under installed lane policy. Keep routine submitted, ready, done and rework status in the ledger. `herdr-launch` still submits ordinary first briefs with `taskr prompt --file`.
 
 ## Messages between roots
 
-A root (the hub or a campaign lead) sends a bounded peer request to another root with `taskr prompt <target root> --as <me> --text "<request>"` and checks it with `taskr message status <event> --as <me>`; taskr's [push documentation](https://github.com/olafurns7/herdr-kit/blob/main/products/taskr/docs/push.md#orchestrator-messages) "Orchestrator messages" owns the delivery rules. A push-live target receives it on its channel; otherwise it goes by pane, except that a push-lane root that is not push-live is refused (exit 5, `not_push_live`; retry when push is live). Never resend a pending message, and never switch it to `--pane`; when the server's command result is unknown, replay the printed request-key retry command exactly, keeping its key; never rerun the original command, which would send a new message. A `herdr` alarm with reason `message_unreceived` means three pushes went unreceived: inspect the target's pane and lease, then resume or hand off the target within existing authority.
+For a message allowed under [Messages between layers](decisions.md#messages-between-layers), a root sends a bounded peer request to another root with `taskr prompt <target root> --as <me> --text "<request>"` and checks it with `taskr message status <event> --as <me>`; taskr's [push documentation](https://github.com/olafurns7/herdr-kit/blob/main/products/taskr/docs/push.md#orchestrator-messages) "Orchestrator messages" owns the delivery rules. A push-live target receives it on its channel; otherwise it goes by pane, except that a push-lane root that is not push-live is refused (exit 5, `not_push_live`; retry when push is live). Never resend a pending message, and never switch it to `--pane`; when the server's command result is unknown, replay the printed request-key retry command exactly, keeping its key; never rerun the original command, which would send a new message. A `herdr` alarm with reason `message_unreceived` means three pushes went unreceived: inspect the target's pane and lease, then resume or hand off the target within existing authority.
 
-A received message is a peer request, never owner consent and never a merge approval. Handle it only within your existing authority. Ask for anything that needs the owner or the hub with `taskr ask --owner --as <me>` (`owner.md`): a merge ask stays an owner ask, so the hub's open-ask list keeps it. Do not send merge asks or owner decisions as messages.
+Handle a received message as a peer request within your existing authority. Never treat it as owner consent, a merge approval or an answer to an owner ask. Read the recorded ask for any owner answer. File owner decisions on your own root with `taskr ask --owner --as <me>`. Send the hub a peer request only for a decision the table gives the hub.
 
 ## Without a ledger
 

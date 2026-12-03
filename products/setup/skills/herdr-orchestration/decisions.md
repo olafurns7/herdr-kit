@@ -20,7 +20,7 @@ rule in their private overlay; this file never names an operator's classes.
 | --- | --- | --- | --- |
 | How to do the work inside the brief's owned paths | Worker | the brief's validation passes | commit; `ready --kv head=` with report |
 | A gap in a brief that the approved scope, design and acceptance already settle | Lead; the worker asks | the answer changes none of them | worker `ask --blocking`; lead `answer` |
-| A gap that would change product, scope or acceptance | Whoever approved them; for product, the owner | none | lead asks up; the worker stays blocked |
+| A gap that would change product, scope or acceptance | Whoever approved them; for product, the owner | none | lead asks the approver; the worker stays blocked |
 | Plan, slices, tickets, briefs, lanes and models within lane policy | Lead | the lane table allows the lane | plan doc; `work add`; launch record |
 | A reversible choice inside approved scope (a technical option inside an approved design, a tool, slice order) | Lead | E | `taskr decide` naming the evidence |
 | Accept a lane's result | Lead | the ticket's proof: G and R at a code head, an accepted report, or the work loop's typed acceptance | the work loop's acceptance, or `work done` where it applies; `close --outcome` |
@@ -46,15 +46,15 @@ rule in their private overlay; this file never names an operator's classes.
 
 ## Messages between layers
 
-Reporting is by exception. The ledger is the status: a lead keeps `taskr next` and its Board card
-current, and the hub reads `taskr glance --brief --since CURSOR`.
+Reporting is by exception. The ledger is the status: a lead keeps `taskr next` current, and its Board card where the campaign has one.
+The hub reads `taskr glance --brief --since CURSOR` and checks the Board for campaigns that use it.
 
 - A lead files its own owner asks on its root, merge asks included, with the merge's fact lines (repository,
   PR, head, each review verdict at that head). The hub passes them to the owner and records the answer
   on that ask, where the lead receives it.
-- An answer on an ask is the message. When the asker is not waiting, deliver it with taskr's transport
-  (`answer --prompt`, taskr's orchestrator reference); that is delivery, not a copy. Do not restate an ask
-  or its answer, and do not announce an ask you filed: the hub already has its `owner_ask` event.
+- Record the answer on the ask. The asker gets it through taskr push or wait. When the asker has neither and needs delivery,
+  use the pane to deliver that same answer (`answer --prompt`, taskr's orchestrator reference). Do not restate an ask
+  or its answer. Do not announce an ask you filed. The hub already has its `owner_ask` event.
 - An owner yes on a merge ask is the hub's merge trigger, through its `owner_closed` event. Under an O
   rule, the lead sends the hub the merge as a decision the table gives the hub, with the same fact lines.
 - A lead sends the hub a message only for: a production fault (marked not yet checked); a decision
