@@ -29,7 +29,7 @@ Load each file at the step that names it, not up front. Each says at its top whe
 | `lanes.md` | choosing a configured lane or effort, a quota fallback, or a resume; splitting work into small verified tasks (loop verification) |
 | `launch.md` | a recurring watch or poll (`herdr-loop`); opening the hub workspace; creating a campaign or task worktree or workspace; starting a campaign lead; reusing or rearranging an existing tab or pane; a manual launch, or recovery after `herdr-launch` is missing or failed |
 | `workflow.md` | registering a campaign root or changing its plan; durable task-local loops; writing an orchestrator, sub-orchestrator, or code-reviewer brief; settled waits on a reviewer; a head gate; work without a ledger; a stalled, blocked, or odd-looking agent |
-| `owner.md` | (hub or campaign lead) asking the owner anything or handing the owner an action, each milestone, parking a campaign, going idle on unattended work, answering "what happened" |
+| `owner.md` | (hub or campaign lead) asking the owner anything or handing the owner an action, parking a campaign, going idle on unattended work, answering "what happened" |
 | `decisions.md` | (hub or campaign lead) deciding anything a brief or an owner answer did not settle, before asking the owner, and before sending another root a message |
 | `teardown.md` | stopping an owned worker, closing a tab or workspace, a ticket landing or its PR merging, after a reboot or crash |
 | `recovery.md` | any resume or prompt to a restored pane; your own session restarted; the taskr server unreachable |
@@ -139,7 +139,7 @@ Reviewer and researcher briefs replace the sentence that starts "Do not commit" 
 
 A brief that hands a slotr runtime to a worker (`herdr-fleet`) says the worker stops its run with `slotr stop <run>` before `taskr done`, unless the brief hands the runtime to the lead.
 
-Never run `slotr stop` on another campaign's run to enforce priority. Keep your request queued and ask the hub through taskr with the campaign, pool and observed wait reason. The hub sets campaign weights with `slotr priority set`. slotr applies caps, quiet holds and the fairness floor at admission. Weight changes never revoke an admission. Stop only an owned run under its cleanup or cancellation authority, with `--reason`.
+Never run `slotr stop` on another campaign's run to enforce priority. Keep your request queued. If you need a resource decision, ask the hub through taskr with the campaign, pool and observed wait reason. The hub sets campaign weights with `slotr priority set`. slotr applies caps, quiet holds and the fairness floor at admission. Weight changes never revoke an admission. Stop only an owned run under its cleanup or cancellation authority, with `--reason`.
 
 The brief and launch record carry the task topology and the task-qualified agent name; a writing brief lists the helper's disjoint ownership, so that a recovery can confirm the task workspace. An orchestrator, sub-orchestrator, or code-reviewer brief adds the rules in `workflow.md`; write a code-reviewer brief only after reading its journal rules there.
 
@@ -150,10 +150,10 @@ When the host skill defines a heavy-command lock, at most one heavy command runs
 Collect with one long wait (default 540000 ms timeout, Codex orchestrators included); pass `--ack` only for a newly handled pending event, and after a timeout or an error that reports `acked_event_id`, do not repeat that ack:
 
 ```bash
-taskr wait --as <me> --for ready,ask,answer,owner_answer,done,fail,prompt_outcome,herdr,message [--ack <handled>]
+taskr wait --as <me> --for ready,ask,answer,owner_answer,owner_ask,owner_closed,done,fail,prompt_outcome,herdr,message [--ack <handled>]
 ```
 
-Never loop short waits, shell `sleep` for a lane, or put this wait in an `&` background job: it dies with the tool call. On a timeout, `w1` with `"owed":0` means no lane owes a result. At each settled wait, read `taskr work list ROOT` for ready and waiting tickets. After `ready`, read the report and the diff, not the pane, and record each decision, sha, next step, and done ticket as it lands (`workflow.md`). Leads, sub-orchestrators and the hub consult briefs, reports, handovers and state files through taskr reads (`taskr doc get`), a digest script or Bash (`sed -n`, `head`), not the Read tool. After a compaction, Claude Code can restore recently read or edited files (up to five; large ones as a path reference), while command output is not restored as a file. Read any existing file before you Edit it. Without a ledger, stalls, gates, and blocked agents: `workflow.md`. After accepting a result: `teardown.md`, which also has the step for a landed ticket: close its task workspace and remove its worktree. Process lane results as they land; never leave a `ready` or `done` unread. When idle with nothing to do, leave a root note that says why, or park after your final note (`owner.md`).
+Never loop short waits, shell `sleep` for a lane, or put this wait in an `&` background job: it dies with the tool call. On a timeout, `w1` with `"owed":0` means no lane owes a result. At each settled wait, read `taskr work list ROOT` for ready and waiting tickets. After `ready`, read the report and the diff, not the pane, and record each decision, sha, next step, and done ticket as it lands (`workflow.md`). Leads, sub-orchestrators and the hub consult briefs, reports, handovers and state files through taskr reads (`taskr doc get`), a digest script or Bash (`sed -n`, `head`), not the Read tool. After a compaction, Claude Code can restore recently read or edited files (up to five; large ones as a path reference), while command output is not restored as a file. Read any existing file before you Edit it. Without a ledger, stalls, gates, and blocked agents: `workflow.md`. After accepting a result: `teardown.md`, which also has the step for a landed ticket: close its task workspace and remove its worktree. Process lane results as they land; never leave a `ready` or `done` unread. When idle, update the campaign record and park if the owner agreed to a hold (`owner.md`).
 
 ## Gates before publishing
 
@@ -164,4 +164,4 @@ Never loop short waits, shell `sleep` for a lane, or put this wait in an `&` bac
 - Stacks, under the repository's publish workflow: before opening a PR, check open PRs for file overlap with the repository's tool. Base an overlapping or dependent PR on that PR (its implementer brief names that branch as the base) and link it into a stack. Restack with `gh stack rebase` and `gh stack push` (lease-protected) only on stack branches you or your lanes own; never force-push a branch you do not own. A stack lands from the top as one merge group. A lead's handover lists its open stacks bottom to top.
 - Merge only when verified, evaled where a runtime lane applies, CI green where the repository has CI, and every review comment resolved.
 
-Only the hub and the campaign leads write to the owner (`owner.md`).
+Use [Messages between layers](decisions.md#messages-between-layers) for status, owner asks and answers.
