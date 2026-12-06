@@ -22,6 +22,8 @@ install the herdr-core manual, because its commands are for the owner only.
   the owner.
 - Exit 2 with `herdr0: unsupported: ...`: herdr0 has no form of that command.
   Do not work around it with hc; follow the herdr-core backend rules below.
+- `pane send-text` maps keystrokes and rejects characters such as `(` on the herdr-core backend;
+  use `pane run` for shell snippets or wrappers.
 
 ## Commands
 
@@ -35,7 +37,7 @@ This list comes from herdr0's usage (`herdr --help` prints it):
   herdr0 app-labels [--workspace W | --pane P] [--apply]
 ```
 
-`agent label` and `app-labels` are herdr0's own. `agent label NAME --kind K
+`agent start` recognizes `agy` session flags (`--conversation`, `--resume`, `-r`) alongside Claude and Codex. `agent label` and `app-labels` are herdr0's own. `agent label NAME --kind K
 --pane P [-- AGENT_ARGS...]` names an agent its pane's shell runs itself
 (`herdr-hub` uses it for the hub). The Herdr desktop app shows roots only:
 the hub, campaign leads and sub-orchestrators (agents named `hub-*` or

@@ -9,8 +9,8 @@ which `--fleet` merges into the global instructions; public text names no models
 `herdr-launch`, `herdr-lead` and `herdr-hub` resolve the optional private table at
 `~/.config/herdr-fleet/lanes.json`, else the checkout's `products/setup/lanes.json` when run from
 source, else `~/.local/share/herdr-setup/lanes.json`. A private table replaces all defaults.
-Each lane has `kind` (`claude`, `codex`, `opencode`, or legacy private `pi`), `model`,
-`effort` (`low` to `ultra`), optional `provider`, and allowed `prefixes`
+Each lane has `kind` (`claude`, `codex`, `agy`, `opencode`, or legacy private `pi`), `model`,
+`effort` (`low` to `ultra`; `agy` supports `low` to `xhigh`, uses `--mode auto --settings '{"allowNonWorkspaceAccess":true}'`, and refuses `--push` for pane prompts only), optional `provider`, and allowed `prefixes`
 (`impl`, `mech`, `rs`, `rev`, `arch`, `glm`, `orch`, `hub`, `gather`). `herdr-hub` and `herdr-lead` accept `hub` lanes, such as `fable-high`; a lead uses an `orch` lane unless the operator names a `hub` lane with `--lane`. OpenCode's provider is
 the model prefix; an explicit value must match. Other kinds default to the kind,
 except legacy `pi`, which defaults to `opencode`.

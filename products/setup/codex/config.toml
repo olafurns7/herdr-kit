@@ -16,7 +16,7 @@ shell_snapshot = true
 multi_agent = true
 apps = true
 hooks = true
-memories = true
+memories = false
 
 [agents]
 max_concurrent_threads_per_session = 16

@@ -34,11 +34,15 @@ lane_table_load() {
             (del(.deny, .pins) | length > 0 and all(to_entries[];
             (.key | test("^[a-z][a-z0-9-]*$")) and
             (.value | type == "object" and
-                (.kind | IN("claude", "codex", "pi", "opencode")) and
+                (.kind | IN("claude", "codex", "pi", "opencode", "agy")) and
                 (if .kind == "opencode" then
                     .model | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
                  else .model | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$") end) and
-                (.effort | IN("low", "medium", "high", "xhigh", "max", "ultra")) and
+                (if .kind == "agy" then
+                    (.effort | IN("low", "medium", "high", "xhigh"))
+                 else
+                    (.effort | IN("low", "medium", "high", "xhigh", "max", "ultra"))
+                 end) and
                 ((.provider // (if .kind == "pi" then "opencode" else .kind end)) |
                     type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]*$")) and
                 (.prefixes | type == "array" and length > 0 and
