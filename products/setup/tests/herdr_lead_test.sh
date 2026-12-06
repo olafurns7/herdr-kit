@@ -325,7 +325,7 @@ has() { grep -F -- "$2" "$case_dir/$1" >/dev/null || fail "$1 missing $2: $(cat 
 lacks() { if grep -F -- "$2" "$case_dir/$1" >/dev/null; then fail "$1 unexpectedly contains $2"; fi; }
 start() { run start 42 wA:p1 --worktree "$work" "$@"; }
 default_lead_settings() {
-    printf '%s\n' '{"agentPushNotifEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":250000,"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}'
+    printf '%s\n' '{"agentPushNotifEnabled":false,"autoMemoryEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":250000,"disableClaudeAiConnectors":true,"enabledPlugins":{"posthog@claude-plugins-official":false,"cc-plugin-you-should-know@builtin":false,"slack@claude-plugins-official":false,"stripe@claude-plugins-official":false}}'
 }
 expect_start_argv() {
     denied=$1 mcp_mode=$2
@@ -1175,7 +1175,7 @@ for window in 100000 180000 1000000; do
     COMPACT_WINDOW=$window
     start
     expect_rc 0
-    has calls "--settings|{\"agentPushNotifEnabled\":false,\"autoCompactEnabled\":true,\"autoCompactWindow\":$window,\"disableClaudeAiConnectors\":true,\"enabledPlugins\":"
+    has calls "--settings|{\"agentPushNotifEnabled\":false,\"autoMemoryEnabled\":false,\"autoCompactEnabled\":true,\"autoCompactWindow\":$window,\"disableClaudeAiConnectors\":true,\"enabledPlugins\":"
     lacks calls '"autoCompactWindow":250000'
 done
 

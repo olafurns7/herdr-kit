@@ -816,13 +816,17 @@ def pause(began):
 
 
 def session_from_args(kind, args):
-    """The native session an agent's own arguments name: claude --session-id/--resume/-r X, codex resume X."""
-    if kind == "claude":
+    """The native session an agent's own arguments name: claude --session-id/--resume/-r X, agy --conversation/--resume/-r X, codex resume X."""
+    flags = {
+        "claude": ("--session-id", "--resume", "-r"),
+        "agy": ("--conversation", "--resume", "-r"),
+    }.get(kind)
+    if flags:
         for i, a in enumerate(args):
-            for flag in ("--session-id", "--resume"):
+            for flag in flags:
                 if a.startswith(flag + "="):
                     return a.split("=", 1)[1]
-            if a in ("--session-id", "--resume", "-r") and i + 1 < len(args) and not args[i + 1].startswith("-"):
+            if a in flags and i + 1 < len(args) and not args[i + 1].startswith("-"):
                 return args[i + 1]
     if kind == "codex" and "resume" in args:
         i = args.index("resume")

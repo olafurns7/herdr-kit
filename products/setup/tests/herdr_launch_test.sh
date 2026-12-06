@@ -322,7 +322,7 @@ claude_flags() {
 }
 # codex_flags MODEL EFFORT TRUST
 codex_flags() {
-    printf '%s' "|-m|$1|-c|model_reasoning_effort=\"$2\"|-c|check_for_update_on_startup=false|--dangerously-bypass-approvals-and-sandbox|-c|projects={$3}|--dangerously-bypass-hook-trust"
+    printf '%s' "|-m|$1|-c|model_reasoning_effort=\"$2\"|-c|check_for_update_on_startup=false|-c|features.memories=false|--dangerously-bypass-approvals-and-sandbox|-c|projects={$3}|--dangerously-bypass-hook-trust"
 }
 setup=' export FLEET_ROLE=worker TASKR_TASK=2468 TASKR_LAUNCH=3579'
 # Claude review seats and gather lanes get a 5-minute prompt cache; every other
@@ -2201,7 +2201,7 @@ expect_no_calls
 new_case 'prefix refusal lists the source lanes that allow rev-'
 run_launch sh "$launch_sh" sol-high rev-cart "$brief" "$report" 42
 expect_rc 2
-expect_err 'lane sol-high does not launch as rev- (allowed: impl orch; rev- lanes: astra-high fable-high opus-high opus-max opus-medium opus-xhigh sol-medium)'
+expect_err 'lane sol-high does not launch as rev- (allowed: impl orch; rev- lanes: astra-high fable-high gemini-neon-high gemini-neon-xhigh opus-high opus-max opus-medium opus-xhigh sol-medium)'
 expect_no_calls
 
 new_case '--lanes usage rejects extra arguments without calls'
@@ -3114,7 +3114,7 @@ expect_no_calls
 
 new_case '--check reports each requested lane and hides version output'
 mkdir -p "$work/bin"
-for cli in claude codex opencode; do
+for cli in claude codex opencode agy; do
     printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 99' 'echo synthetic-version-text' >"$work/bin/$cli"
     chmod 0755 "$work/bin/$cli"
 done
@@ -3944,6 +3944,65 @@ hc_shim
 run_launch HERDR_KIT_BACKEND=hc sh "$launch_sh" --reserved 2468 3579 sol-high impl-w3579 "$brief" "$report" 42 wA:p5
 expect_rc 2
 expect_err 'not under HERDR_KIT_BACKEND=hc'
+expect_no_calls
+
+agy_settings='{"allowNonWorkspaceAccess":true}'
+for agy_spec in \
+    "gemini-neon-high:gemini-4-neon-high:high:rev-cart:reviewer:reviewer" \
+    "gemini-neon-xhigh:gemini-4-neon-xhigh:xhigh:arch-cart:researcher:architect" \
+    "gemini-carbon-high:gemini-4-carbon-high:high:impl-cart:implementer:implementer" \
+    "gemini-hydrogen-high:gemini-4-hydrogen-high:high:gather-x:researcher:researcher"; do
+    agy_lane=${agy_spec%%:*}; agy_rest=${agy_spec#*:}
+    agy_model=${agy_rest%%:*}; agy_rest=${agy_rest#*:}
+    agy_effort=${agy_rest%%:*}; agy_rest=${agy_rest#*:}
+    agy_name=${agy_rest%%:*}; agy_rest=${agy_rest#*:}
+    agy_role=${agy_rest%%:*}; agy_brief_role=${agy_rest#*:}
+    new_case "agy lane $agy_lane launches $agy_name with workspace access and no -i" "$agy_brief_role"
+    run_launch sh "$launch_sh" "$agy_lane" "$agy_name" "$brief" "$report" 42
+    expect_rc 0
+    expect_calls "$(tab_calls "$agy_name")" \
+        "$(tail_calls "$agy_name" "$agy_role" wA:p7 wA:t7 agy "$agy_model" "$agy_effort" "$setup" \
+            "|--model|$agy_model|--effort|$agy_effort|--dangerously-skip-permissions|--mode|auto|--settings|$agy_settings")"
+done
+
+new_case 'agy accepts low, medium, high, xhigh efforts and rejects ultra and max'
+mkdir -p "$home/.config/herdr-fleet"
+for ok_effort in low medium high xhigh; do
+    printf '{"agy-test":{"kind":"agy","model":"gemini-4-neon-high","effort":"%s","prefixes":["rev"]}}\n' "$ok_effort" \
+        >"$home/.config/herdr-fleet/lanes.json"
+    run_launch sh "$launch_sh" --lanes
+    expect_rc 0
+    expect_out "Lane table: $home/.config/herdr-fleet/lanes.json
+agy-test	agy	gemini-4-neon-high	$ok_effort	rev"
+done
+for bad_effort in ultra max; do
+    printf '{"agy-test":{"kind":"agy","model":"gemini-4-neon-high","effort":"%s","prefixes":["rev"]}}\n' "$bad_effort" \
+        >"$home/.config/herdr-fleet/lanes.json"
+    run_launch sh "$launch_sh" --lanes
+    expect_rc 2
+    expect_err 'invalid lane table'
+    expect_no_calls
+    run_launch sh "$launch_sh" agy-test rev-cart "$brief" "$report" 42
+    expect_rc 2
+    expect_err 'invalid lane table'
+    expect_no_calls
+done
+
+new_case 'agy rejects --push at launch and --check' reviewer
+run_launch sh "$launch_sh" --push gemini-neon-high rev-cart "$brief" "$report" 42
+expect_rc 2
+expect_err '--push is not supported for agy; use pane prompts'
+expect_no_calls
+mkdir -p "$work/bin"
+printf '%s\n' '#!/bin/sh' '[ "$1" = --version ] || exit 99' 'exit 0' >"$work/bin/agy"
+chmod 0755 "$work/bin/agy"
+run_launch PATH="$work/bin:$stub_dir:/usr/bin:/bin" sh "$launch_sh" --push --check gemini-neon-high
+expect_rc 1
+expect_out 'gemini-neon-high: --push is not supported for agy; use pane prompts'
+expect_no_calls
+run_launch PATH="$work/bin:$stub_dir:/usr/bin:/bin" sh "$launch_sh" --check gemini-neon-high
+expect_rc 0
+expect_out 'gemini-neon-high: ok'
 expect_no_calls
 
 printf '\n%s cases, %s failures\n' "$case_count" "$failures"

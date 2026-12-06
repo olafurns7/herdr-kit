@@ -176,11 +176,14 @@ start_agent() {
             # Disable the startup update dialog for this launch.
             set -- -m "$model" -c "model_reasoning_effort=\"$effort\"" \
                 -c check_for_update_on_startup=false \
+                -c features.memories=false \
                 --dangerously-bypass-approvals-and-sandbox \
                 -c "projects={$codex_trust}" --dangerously-bypass-hook-trust
             # Under herdr-core its daemon would run commands outside the terminal.
             [ "${HERDR_KIT_BACKEND:-}" != hc ] || set -- "$@" --no-daemon ;;
         opencode) set -- --standalone --auto ;;
+        agy) set -- --model "$model" --effort "$effort" --dangerously-skip-permissions \
+            --mode auto --settings '{"allowNonWorkspaceAccess":true}' ;;
         pi) set -- --provider "$provider" --model "$model" --thinking "$effort" --approve
             [ -z "$push" ] || set -- "$@" --extension "$HERDR_PUSH_PI_EXTENSION" ;;
     esac
@@ -269,8 +272,8 @@ check_lanes() {
         if ! lane_info "$checked_lane" 2>/dev/null; then
             reason=$(printf '%s\n' "$lane_data" | jq -r --arg lane "$checked_lane" '
                 if has($lane) then "denied: " + (.[$lane].denied | join(", ")) else "unknown lane" end')
-        elif [ -n "$push" ] && [ "$kind" = opencode ]; then
-            reason='--push is not supported for opencode; use pane prompts'
+        elif [ -n "$push" ] && { [ "$kind" = opencode ] || [ "$kind" = agy ]; }; then
+            reason="--push is not supported for $kind; use pane prompts"
         elif ! resolve_cli; then
             reason="missing CLI: $kind"
         elif ! "$cli" --version >/dev/null 2>&1; then
@@ -758,7 +761,7 @@ case ${6+set} in
 esac
 if [ -n "$push" ]; then
     case $kind in
-        opencode) die '--push is not supported for opencode; use pane prompts' ;;
+        opencode | agy) die "--push is not supported for $kind; use pane prompts" ;;
         pi)
             [ -f "${HERDR_PUSH_PI_EXTENSION-}" ] \
                 || die "--push for pi needs HERDR_PUSH_PI_EXTENSION naming taskr's adapters/pi/taskr-push.ts"
