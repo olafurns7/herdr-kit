@@ -345,7 +345,7 @@ def utilization(limit):
         return None
     if isinstance(used, bool) or not isinstance(used, (int, float)) or not math.isfinite(used):
         raise ValueError("invalid utilization")
-    return int(used) if used == int(used) else used
+    return used
 
 def weekly_model_used(windows, family):
     # Codator numbers same-family rows in report order, with the fixed row first.
@@ -459,6 +459,8 @@ if mode == "forecast":
                           dict(account=forecast_name, status="unknown"))))
 elif mode == "quota":
     def display(value):
+        if isinstance(value, float) and value.is_integer():
+            return str(int(value))
         return "-" if value is None else str(value)
     for record in records:
         print("account={} week_used={} fable_used={} reset={} role={}{}{}".format(
