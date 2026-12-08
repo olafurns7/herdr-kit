@@ -299,17 +299,16 @@ check_lanes() {
 }
 
 # One reader serves local picks, the target-pane probe, --quota and --forecast.
-# It reads usage snapshots and the protect list only, never credentials or Codator.
+# It queries Codator's status without --refresh and reads the local protect list.
 # Fable lanes spend Fable-first accounts first; other lanes preserve them.
 account_script() {
     cat <<'PY'
-import datetime, json, math, pathlib, re, sys, time
+import datetime, json, math, pathlib, re, subprocess, sys, time
 
 model, mode = sys.argv[1:3]
 excluded = set(sys.argv[3:]) if mode != "forecast" else set()
 forecast_name = sys.argv[3] if mode == "forecast" else None
 add_leads = int(sys.argv[4]) if mode == "forecast" else 0
-now = time.time()
 records = []
 MARGIN = 3  # percent left every weekly window needs
 FIVE_HOUR_MARGIN = 15  # percent left the 5-hour window needs, so running lanes can finish
@@ -320,11 +319,39 @@ WEEK = 7 * 24 * 3600
 LEAD_RATE = 0.12  # estimated week points per hour for each added lead (2026-11-27)
 fable_lane = model.startswith("claude-fable-")
 
+def read_status():
+    command = [str(pathlib.Path.home() / ".local/bin/codator"),
+               "status", "--json", "--model", model, "claude"]
+    try:
+        response = subprocess.run(command, capture_output=True, check=True, timeout=3)
+        data = json.loads(response.stdout)
+    except OSError:
+        return [], "cannot run Codator"
+    except subprocess.TimeoutExpired:
+        return [], "timed out"
+    except subprocess.CalledProcessError:
+        return [], "command failed"
+    except ValueError:
+        return [], "invalid JSON"
+    if not isinstance(data, dict) or data.get("schema_version") != 2:
+        return [], "expected schema 2"
+    if not isinstance(data.get("accounts"), list):
+        return [], "invalid accounts"
+    return data["accounts"], None
+
 def utilization(limit):
-    used = limit["utilization"]
+    used = limit.get("used_percent")
+    if used is None:
+        return None
     if isinstance(used, bool) or not isinstance(used, (int, float)) or not math.isfinite(used):
         raise ValueError("invalid utilization")
-    return used
+    return int(used) if used == int(used) else used
+
+def weekly_model_used(windows, family):
+    # Codator numbers same-family rows in report order, with the fixed row first.
+    label = "Weekly (" + family
+    return utilization(next((window for window in windows
+                             if window["label"] in (label + ")", label + " #1)")), {}))
 
 def reset_time(limit):
     reset = datetime.datetime.fromisoformat(limit["resets_at"].replace("Z", "+00:00"))
@@ -348,17 +375,26 @@ except FileNotFoundError:
 except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
     pass
 
-for path in sorted((pathlib.Path.home() / ".local/share/codator/claude").glob("*/.claude-usage.json")):
-    name = path.parent.name
-    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name) is None:
+rows, status_error = read_status()
+now = time.time()
+for row in rows:
+    if not isinstance(row, dict) or row.get("provider") != "claude":
+        continue
+    name = row.get("account")
+    if not isinstance(name, str) or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name) is None:
         continue
     record = dict(name=name, week=None, fable=None, reset="-", role="stale")
     records.append(record)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        limits = data["snapshot"]["rate_limits"]
-        record["week"] = utilization(limits["seven_day"])
-        reset = reset_time(limits["seven_day"])
+        current = row["windows"]
+        windows = current or row["last_good_windows"]
+        record["role"] = "out" if row["state"] in ("exhausted", "ineligible") else "stale"
+        weekly = next((window for window in windows if window["label"] == "Weekly (all models)"), {})
+        record["week"] = utilization(weekly)
+        record["fable"] = weekly_model_used(windows, "Fable")
+        if weekly.get("resets_at") is None:
+            continue
+        reset = reset_time(weekly)
         record["reset"] = reset.isoformat().replace("+00:00", "Z")
         # A passed reset started a new week; its numbers predate the reset.
         stamp = reset.timestamp()
@@ -366,12 +402,7 @@ for path in sorted((pathlib.Path.home() / ".local/share/codator/claude").glob("*
             stamp += WEEK
         # Rounded to the nearest minute: probes add sub-second noise either way.
         record["stamp"] = round(stamp / 60) * 60
-        try:
-            row = next(row for row in limits.get("model_scoped", []) if row["display_name"] == "Fable")
-            record["fable"] = utilization(row)
-        except (KeyError, TypeError, ValueError, OverflowError, StopIteration):
-            pass
-        if now - path.stat().st_mtime > 1800 or data["outcome"] != "usable":
+        if not current or record["week"] is None:
             continue
         # Forecast raw weekly usage, before lane reserves and model margins.
         # A passed reset or a week that has not begun cannot supply a burn rate.
@@ -384,16 +415,21 @@ for path in sorted((pathlib.Path.home() / ".local/share/codator/claude").glob("*
                 burn=burn, hours_to_empty=raw_left / burn if burn else "inf",
                 hours_to_reset=hours_to_reset,
                 refuse=raw_left < burn * hours_to_reset)
+        if row["launchable"] is not True:
+            continue
         cut = reserve if name in protect else 0
         week_left = 100 - record["week"] - cut
         fable_left = None if record["fable"] is None else 100 - record["fable"] - cut
         ok = week_left >= MARGIN
-        if limits.get("five_hour") is not None:
-            ok = ok and 100 - utilization(limits["five_hour"]) >= FIVE_HOUR_MARGIN
-        key = ("seven_day_opus" if model.startswith("claude-opus-") else
-               "seven_day_sonnet" if model.startswith("claude-sonnet-") else "")
-        if key and limits.get(key) is not None:
-            ok = ok and 100 - utilization(limits[key]) >= MARGIN
+        session = utilization(next((window for window in current
+                                    if window["label"] == "Current session"), {}))
+        if session is not None:
+            ok = ok and 100 - session >= FIVE_HOUR_MARGIN
+        family = ("Opus" if model.startswith("claude-opus-") else
+                  "Sonnet" if model.startswith("claude-sonnet-") else None)
+        scoped = weekly_model_used(current, family) if family else None
+        if scoped is not None:
+            ok = ok and 100 - scoped >= MARGIN
         if fable_lane:
             ok = ok and fable_left is not None and fable_left >= MARGIN
         # A missing Fable row is unknown: Fable lanes skip it, others count 0.
@@ -403,6 +439,7 @@ for path in sorted((pathlib.Path.home() / ".local/share/codator/claude").glob("*
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
         continue
 
+records.sort(key=lambda record: record["name"])
 eligible = [record for record in records if record["role"] == "next" and record["name"] not in excluded]
 spare = [record for record in eligible if not record["fable_first"]]
 pick = min(eligible if fable_lane else spare,
@@ -412,6 +449,9 @@ drain = None
 if pick:
     drain = "soon" if pick["stamp"] - now <= 24 * 3600 else "later"
     pick["role"] = drain
+
+if status_error and mode != "pick":
+    print(f"herdr-launch: Codator status unavailable ({status_error}); no account data", file=sys.stderr)
 
 if mode == "forecast":
     print(json.dumps(next((record["forecast"] for record in records
@@ -431,10 +471,19 @@ else:
     result = {"account": pick["name"], "drain": drain} if pick else {}
     if eligible and not pick:
         result["fable_first"] = [record["name"] for record in eligible]
-    if protect_state:
+    if status_error:
+        result["status_error"] = status_error
+    elif protect_state:
         result["protect"] = protect_state
     print(json.dumps(result))
 PY
+}
+
+account_status_warning() {
+    case $1 in
+        'cannot run Codator' | 'timed out' | 'command failed' | 'invalid JSON' | 'expected schema 2' | 'invalid accounts')
+            printf 'herdr-launch: Codator status unavailable (%s); no account data\n' "$1" >&2 ;;
+    esac
 }
 
 workspace= cwd= push= mcp= mcp_writes= deny_tools= plugins= compact_window= reserved_task= reserved_launch= work_id= machine= machine_host= check= account= quota= drain= gather= gather_lane= forecast= add_leads= add_leads_set=
@@ -577,7 +626,7 @@ done
 if [ -n "$forecast" ]; then
     [ $# -eq 0 ] && [ -z "$account$quota$workspace$cwd$push$mcp$mcp_writes$reserved_task$work_id$check$gather$gather_lane$machine$deny_tools$plugins$compact_window" ] || die '--forecast supports only NAME and --add-leads N (local snapshots)'
     account_python=$(account_script)
-    python3 -c "$account_python" '' forecast "$forecast" "${add_leads:-0}" || die '--forecast could not read snapshots with python3'
+    python3 -c "$account_python" claude-opus-5-5 forecast "$forecast" "${add_leads:-0}" || die '--forecast could not read snapshots with python3'
     exit 0
 fi
 [ -z "$add_leads_set" ] || die '--add-leads requires --forecast NAME'
@@ -976,7 +1025,7 @@ fi
 # runs this in the pane, so it creates and checks the folder on the agent's host.
 agent_tmp_setup=$(agent_tmp_command) || die 'agent temp folder command unavailable'
 
-# Missing Python or unusable snapshots leave account choice to Codator.
+# Missing Python or unavailable status data leave account choice to Codator.
 account_pick= protect_state= fable_first=
 if [ "$kind" = claude ] && [ -z "$account" ]; then
     account_python=$(account_script)
@@ -991,12 +1040,13 @@ fi
 if [ -z "$machine" ]; then
     codator=0
     [ ! -x "$HOME/.local/bin/codator" ] || codator=1
-    if [ "$codator" = 1 ] && [ -n "$account_pick" ]; then
+    if [ -n "$account_pick" ]; then
         picked=$(sh -c "$account_pick" 2>/dev/null) || picked='{}'
         account=$(printf '%s\n' "$picked" | jq -r '.account // ""') || account=
         drain=$(printf '%s\n' "$picked" | jq -r '.drain // ""') || drain=
         fable_first=$(printf '%s\n' "$picked" | jq -r '(.fable_first // []) | join(", ")') || fable_first=
         protect_state=$(printf '%s\n' "$picked" | jq -r '.protect // ""') || protect_state=
+        account_status_warning "$(printf '%s\n' "$picked" | jq -r '.status_error // ""')"
         if [ -n "$fable_first" ]; then
             [ -z "$work_brief" ] || rm -f -- "$work_brief"
             die "eligible accounts are Fable-first: $fable_first; use --account NAME or a Codex lane"
@@ -1047,7 +1097,7 @@ if [ -n "$machine" ]; then
     probe_marker=herdr-launch-probe-$$-$(date +%s)
     probe_cwd=$(jq -nr --arg cwd "$cwd" '$cwd | @sh') || step_fail '1 (quote target cwd)'
     probe=" probe_marker=$probe_marker; probe_cwd=0; test -d $probe_cwd && probe_cwd=1; probe_common=\$(git -C $probe_cwd rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || probe_common=; probe_cli=\$(command -v $kind) || probe_cli=; probe_codator=0; test ! -x \"\$HOME/.local/bin/codator\" || probe_codator=1; probe_account='{}';"
-    [ -z "$account_pick" ] || probe="$probe if [ \"\$probe_codator\" = 1 ]; then probe_account=\$($account_pick 2>/dev/null) || probe_account='{}'; fi;"
+    [ -z "$account_pick" ] || probe="$probe probe_account=\$($account_pick 2>/dev/null) || probe_account='{}';"
     probe="$probe printf '\\n'; printf '%s\\n' \"\$probe_marker\" \"\$probe_cwd\" \"\$probe_common\" \"\$probe_cli\" \"\$probe_codator\" \"\$probe_account\" \"\$probe_marker-end\""
     herdr pane run "$pane" "$probe" >/dev/null || step_fail '1 (target probe run)'
     herdr pane wait-output "$pane" --match "$probe_marker-end" --timeout 15000 >/dev/null \
@@ -1071,6 +1121,7 @@ if [ -n "$machine" ]; then
         drain=$(printf '%s\n' "$facts" | jq -r '.[4].drain // ""')
         fable_first=$(printf '%s\n' "$facts" | jq -r '[.[4].fable_first | arrays | .[] | strings] | join(", ")' 2>/dev/null)
         protect_state=$(printf '%s\n' "$facts" | jq -r '.[4].protect // ""')
+        account_status_warning "$(printf '%s\n' "$facts" | jq -r '.[4].status_error // ""')"
     fi
 fi
 if [ -n "$account_pick" ]; then
@@ -1226,14 +1277,15 @@ if [ -n "$push" ] && [ "$kind" = claude ]; then
 fi
 [ -z "$reserved_task" ] || reserved_check || step_fail '6 (reserved decision expired)'
 
-# account_retry: Codator refused the picked account (it checks the live limit
-# on --account; a snapshot up to 30 min old can miss that). Only in a tab this
-# run created and a local pick: the next pick excluding the refused account
+# account_retry: Codator refused the picked account (eligibility can change
+# between status and launch). For a local pick in a tab this run created,
+# the next pick excluding the refused account
 # gets this tab closed, this task abandoned, and one rerun with --account,
 # which never retries. Returns when no other account is eligible.
 account_retry() {
     [ -z "$given_pane" ] && [ -z "$machine" ] || return 0
     next=$(sh -c "$account_pick '$account'" 2>/dev/null) || return 0
+    account_status_warning "$(printf '%s\n' "$next" | jq -r '.status_error // ""')"
     next=$(printf '%s\n' "$next" | jq -r '.account // ""' 2>/dev/null) || return 0
     case $next in '' | [!A-Za-z0-9]* | *[!A-Za-z0-9_-]*) return 0 ;; esac
     [ "${#next}" -le 48 ] && [ "$next" != "$account" ] || return 0
