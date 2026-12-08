@@ -350,35 +350,29 @@ tab_calls() {
 }
 
 if [ "${HERDR_LAUNCH_RESERVED_ONLY:-0}" != 1 ]; then
-# Only synthetic usage files are read; Codator must never be invoked to pick.
+# A fake installed Codator accepts only the read-only status command.
 account_codator() {
     mkdir -p "$1/.local/bin"
-    printf '%s\n' '#!/bin/sh' 'echo unexpected-codator-call >&2; exit 99' >"$1/.local/bin/codator"
+    cat >"$1/.local/bin/codator" <<'EOF'
+#!/bin/sh
+[ -z "${STUB_CALLS:-}" ] || printf '%s\n' "$*" >>"$STUB_CALLS.status"
+[ "$#" -eq 5 ] && [ "$1 $2 $3 $5" = 'status --json --model claude' ] || {
+    echo unexpected-codator-call >&2
+    exit 99
+}
+if [ -f "$HOME/status.json" ]; then
+    cat "$HOME/status.json"
+else
+    printf '%s\n' '{"schema_version":2,"accounts":[]}'
+fi
+EOF
     chmod 0755 "$1/.local/bin/codator"
 }
-usage_fixture() {
-    python3 - "$1" "$2" "$3" "${4:-usable}" "${5:-0}" "${6:-72}" <<'PY'
-import datetime, json, os, pathlib, sys, time
-path = pathlib.Path(sys.argv[1]) / '.local/share/codator/claude' / sys.argv[2] / '.claude-usage.json'
-path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text(json.dumps({'outcome': sys.argv[4], 'snapshot': {'rate_limits': {
-    'seven_day': {'utilization': 20, 'resets_at': (datetime.datetime.now(datetime.timezone.utc)
-        + datetime.timedelta(hours=float(sys.argv[6]))).isoformat()},
-    'model_scoped': [{'display_name': 'Fable', 'utilization': json.loads(sys.argv[3])}]}}}))
-os.chmod(path, 0o600)
-mtime = time.time() - int(sys.argv[5])
-os.utime(path, (mtime, mtime))
-PY
-}
-# Replace individual limits without changing the rest of a synthetic snapshot.
-usage_limits() {
-    python3 - "$home/.local/share/codator/claude/$1/.claude-usage.json" "$2" <<'PY'
-import json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-data = json.loads(path.read_text())
-data['snapshot']['rate_limits'].update(json.loads(sys.argv[2]))
-path.write_text(json.dumps(data))
-PY
+# status_row NAME JQ: update a named account row in the fake status report.
+status_row() {
+    jq --arg name "$1" ".accounts |= map(if .account == \$name then $2 else . end)" \
+        "$home/status.json" >"$home/status.tmp"
+    mv "$home/status.tmp" "$home/status.json"
 }
 expect_account_start() {
     grep -F '|agent|start|' "$case_dir/calls" | grep -F -- "|--|--account|$1|$2" >/dev/null \
@@ -394,22 +388,36 @@ expect_protect_warning() {
     [ "$err" = "herdr-launch: no protect list ($1): ~/.config/herdr-fleet/accounts.json" ] \
         || fail "stderr '$err', expected the $1 protect warning"
 }
-# acct NAME WEEK_USED FABLE_USED|- RESET [FIVE_HOUR_USED]: a fresh usable
-# snapshot. RESET is hours from now or @EPOCH; - leaves out the Fable row.
+# acct NAME WEEK_USED FABLE_USED|- RESET [FIVE_HOUR_USED] writes a status row.
+# RESET is hours from now, @EPOCH, or an RFC 3339 timestamp.
 acct() {
-    python3 - "$home" "$@" <<'PY'
+    acct_at "$home" "$@"
+}
+acct_at() {
+    [ -x "$1/.local/bin/codator" ] || account_codator "$1"
+    python3 - "$@" <<'PY'
 import datetime, json, pathlib, sys, time
+
 home, name, week, fable, reset = sys.argv[1:6]
-stamp = float(reset[1:]) if reset.startswith('@') else time.time() + float(reset) * 3600
-limits = {'seven_day': {'utilization': json.loads(week), 'resets_at':
-          datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).isoformat()}, 'model_scoped': []}
-if fable != '-':
-    limits['model_scoped'].append({'display_name': 'Fable', 'utilization': json.loads(fable)})
-if len(sys.argv) > 6:
-    limits['five_hour'] = {'utilization': json.loads(sys.argv[6])}
-path = pathlib.Path(home) / '.local/share/codator/claude' / name / '.claude-usage.json'
-path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text(json.dumps({'outcome': 'usable', 'snapshot': {'rate_limits': limits}}))
+if "T" not in reset:
+    stamp = float(reset[1:]) if reset.startswith('@') else time.time() + float(reset) * 3600
+    reset = datetime.datetime.fromtimestamp(stamp, datetime.timezone.utc).isoformat()
+
+def window(label, used, resets_at):
+    used = json.loads(used) if used != '-' else None
+    return dict(label=label, used_percent=used, remaining_percent=None if used is None else 100 - used,
+                exhausted=used == 100, resets_at=resets_at, stale_display=False,
+                unavailable="not reported" if used is None else None)
+
+windows = [window("Weekly (all models)", week, reset),
+           window("Weekly (Fable)", fable, None if fable == '-' else reset),
+           window("Current session", sys.argv[6] if len(sys.argv) > 6 else '-', None)]
+row = dict(account=name, provider="claude", email=name + "@example.com", state="available",
+           launchable=True, windows=windows, last_good_windows=[])
+path = pathlib.Path(home) / 'status.json'
+report = json.loads(path.read_text()) if path.exists() else dict(schema_version=2, accounts=[])
+report["accounts"] = [old for old in report["accounts"] if old["account"] != name] + [row]
+path.write_text(json.dumps(report))
 PY
 }
 # pick LANE NAME TAIL: a reviewer launch on LANE picks NAME and the final
@@ -434,6 +442,7 @@ for account_lane in opus-medium sol-high; do
     [ "$account_lane" != sol-high ] || native_flag=-m
     expect_account_start 'review-seat' "$native_flag"
     case $out in *' drain='*) fail 'explicit account reported a drain pick' ;; esac
+    [ ! -e "$case_dir/calls.status" ] || fail 'explicit account queried status'
     [ ! -e "$home/.config/herdr-fleet/accounts.json" ] || fail 'fixture has a protect list'
     [ -z "$err" ] || fail "explicit account with a missing protect list warned: $err"
 done
@@ -461,49 +470,33 @@ expect_err '--account requires Codator on the target'
 ! grep -q '^taskr|' "$case_dir/calls" || fail 'registered without target Codator'
 
 new_case 'Fable chooses soonest reset with lowest name on a tie' reviewer
-account_codator "$home"
-usage_fixture "$home" z-seat 10
-usage_fixture "$home" a-seat 10
-# Copy the exact reset so this tests the name tie rather than clock drift.
-cp "$home/.local/share/codator/claude/z-seat/.claude-usage.json" "$home/.local/share/codator/claude/a-seat/.claude-usage.json"
-usage_fixture "$home" later-reset 60 usable 0 96
+reset=$(python3 -c 'import time; print(round(time.time()) + 72 * 3600)')
+acct a-seat 20 10 "@$reset"
+acct z-seat 20 10 "@$reset"
+acct later-reset 20 60 96
 pick fable-high a-seat drain=later
 
-new_case 'Fable skips exhausted, stale, unusable, unreadable and malformed usage' reviewer
+new_case 'v2 launchable gates selection and quota exposes only account labels' reviewer
 account_codator "$home"
-usage_fixture "$home" valid 90
-usage_fixture "$home" exhausted 100
-usage_fixture "$home" over-limit 110
-usage_fixture "$home" stale 0 usable 1900
-usage_fixture "$home" unusable 0 error
-usage_fixture "$home" no-fable 0
-usage_fixture "$home" malformed 0
-usage_fixture "$home" unreadable 0
-usage_fixture "$home" missing-file 0
-usage_fixture "$home" wrong-shape 0
-usage_fixture "$home" wrong-number '"0"'
-usage_fixture "$home" boolean false
-usage_dir=$home/.local/share/codator/claude
-printf '%s\n' '{"outcome":"usable","snapshot":{"rate_limits":{"model_scoped":[]}}}' >"$usage_dir/no-fable/.claude-usage.json"
-printf '%s\n' '{broken' >"$usage_dir/malformed/.claude-usage.json"
-printf '%s\n' '[]' >"$usage_dir/wrong-shape/.claude-usage.json"
-chmod 000 "$usage_dir/unreadable/.claude-usage.json"
-rm "$usage_dir/missing-file/.claude-usage.json"
-mkdir "$usage_dir/missing-file/.claude-usage.json"
-run_launch sh "$launch_sh" fable-high rev-cart "$brief" "$report" 42
+cp "$repo_dir/tests/fixtures/codator-status-v2.json" "$home/status.json"
+protect '{"protect":["protected"],"reserve":15}'
+pick opus-medium launchable drain=later
+[ "$(cat "$case_dir/calls.status")" = 'status --json --model claude-opus-5-5 claude' ] || fail 'wrong status argv'
+run_launch sh "$launch_sh" --quota
 expect_rc 0
-if [ -r "$usage_dir/unreadable/.claude-usage.json" ]; then
-    # Privileged test runners can read mode 000; the directory still exercises
-    # a read failure. Ordinary runners also check permission denial.
-    expect_account_start unreadable --model
-else expect_account_start valid --model; fi
-chmod 600 "$usage_dir/unreadable/.claude-usage.json"
+for expected in 'exhausted .*role=out' 'fable-first .*role=next fable_first=1' \
+                'protected .*role=out protected=1' 'unverified .*role=stale'; do
+    printf '%s\n' "$out" | grep -q "^account=$expected$" || fail "quota lacks $expected"
+done
+! printf '%s\n' "$out" | grep -q '@example.com' || fail 'quota exposed email'
 
 for fallback in empty exhausted below-margin; do
     new_case "Fable falls back without an account: $fallback" reviewer
     account_codator "$home"
-    [ "$fallback" != exhausted ] || usage_fixture "$home" seat 100
-    [ "$fallback" != below-margin ] || usage_fixture "$home" seat 98
+    case $fallback in
+        exhausted) acct seat 20 100 48; status_row seat '.launchable = false | .state = "exhausted"' ;;
+        below-margin) acct seat 20 98 48 ;;
+    esac
     run_launch sh "$launch_sh" fable-high rev-cart "$brief" "$report" 42
     expect_rc 0
     expect_out 'task=2468 launch=3579 tab=wA:t7 pane=wA:p7 account=default'
@@ -511,14 +504,14 @@ for fallback in empty exhausted below-margin; do
 done
 new_case 'explicit Fable account overrides quota selection' reviewer
 account_codator "$home"
-usage_fixture "$home" automatic 0
+acct automatic 20 0 72
 run_launch sh "$launch_sh" --account manual fable-high rev-cart "$brief" "$report" 42
 expect_rc 0
 expect_account_start manual --model
 
 new_case 'Opus picks independently of exhausted Fable quota'
 account_codator "$home"
-usage_fixture "$home" automatic 100
+acct automatic 20 100 72
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
 expect_account_start automatic --model
@@ -530,29 +523,28 @@ for limit_case in week five-hour opus sonnet fable fable-week fable-five-hour mi
     bad-week boolean-week bad-five-hour missing-fable; do
     new_case "picker skips an ineligible account: $limit_case" reviewer
     account_codator "$home"
-    usage_fixture "$home" fallback 40
-    usage_limits fallback '{"seven_day":{"utilization":20,"resets_at":"2100-01-01T00:00:00Z"}}'
-    usage_fixture "$home" latest 0 usable 0 48
+    acct fallback 20 40 2100-01-01T00:00:00Z
+    acct latest 0 0 48
     drain_lane=opus-medium
     case $limit_case in
-        week) usage_limits latest '{"seven_day":{"utilization":97.01,"resets_at":"2099-01-01T00:00:00Z"}}' ;;
-        five-hour) usage_limits latest '{"five_hour":{"utilization":85.01}}' ;;
-        opus) usage_limits latest '{"seven_day_opus":{"utilization":98}}' ;;
+        week) acct latest 97.01 0 48 ;;
+        five-hour) acct latest 0 0 48 85.01 ;;
+        opus) status_row latest '.windows += [{"label":"Weekly (Opus #1)","used_percent":98}]' ;;
         sonnet)
             mkdir -p "$home/.config/herdr-fleet"
             printf '%s\n' '{"sonnet-test":{"kind":"claude","model":"claude-sonnet-5-5","effort":"high","prefixes":["rev"]}}' >"$home/.config/herdr-fleet/lanes.json"
             drain_lane=sonnet-test
-            usage_limits latest '{"seven_day_sonnet":{"utilization":98}}' ;;
-        fable) drain_lane=fable-high; usage_limits latest '{"model_scoped":[{"display_name":"Fable","utilization":98}]}' ;;
-        fable-week) drain_lane=fable-high; usage_limits latest '{"seven_day":{"utilization":98,"resets_at":"2099-01-01T00:00:00Z"}}' ;;
-        fable-five-hour) drain_lane=fable-high; usage_limits latest '{"five_hour":{"utilization":98}}' ;;
-        missing-week) usage_limits latest '{"seven_day":null}' ;;
-        missing-reset) usage_limits latest '{"seven_day":{"utilization":0}}' ;;
-        bad-reset) usage_limits latest '{"seven_day":{"utilization":0,"resets_at":"bad"}}' ;;
-        bad-week) usage_limits latest '{"seven_day":{"utilization":"0","resets_at":"2099-01-01T00:00:00Z"}}' ;;
-        boolean-week) usage_limits latest '{"seven_day":{"utilization":false,"resets_at":"2099-01-01T00:00:00Z"}}' ;;
-        bad-five-hour) usage_limits latest '{"five_hour":{"utilization":"0"}}' ;;
-        missing-fable) drain_lane=fable-high; usage_limits latest '{"model_scoped":[]}' ;;
+            status_row latest '.windows += [{"label":"Weekly (Sonnet)","used_percent":98}]' ;;
+        fable) drain_lane=fable-high; acct latest 0 98 48 ;;
+        fable-week) drain_lane=fable-high; acct latest 98 0 48 ;;
+        fable-five-hour) drain_lane=fable-high; acct latest 0 0 48 98 ;;
+        missing-week) status_row latest 'del(.windows[0])' ;;
+        missing-reset) status_row latest '.windows[0].resets_at = null' ;;
+        bad-reset) status_row latest '.windows[0].resets_at = "bad"' ;;
+        bad-week) status_row latest '.windows[0].used_percent = "0"' ;;
+        boolean-week) status_row latest '.windows[0].used_percent = false' ;;
+        bad-five-hour) status_row latest '.windows[2].used_percent = "0"' ;;
+        missing-fable) drain_lane=fable-high; acct latest 0 - 48 ;;
     esac
     run_launch sh "$launch_sh" "$drain_lane" rev-cart "$brief" "$report" 42
     expect_rc 0
@@ -561,27 +553,26 @@ done
 
 new_case 'exact 3 and 15 percent margins and optional null limits qualify' reviewer
 account_codator "$home"
-usage_fixture "$home" margin 97
-usage_limits margin '{"seven_day":{"utilization":97,"resets_at":"2099-01-01T00:00:00Z"},"five_hour":{"utilization":85},"seven_day_opus":null,"seven_day_sonnet":null}'
+acct margin 97 97 2099-01-01T00:00:00Z 85
 run_launch sh "$launch_sh" fable-high rev-cart "$brief" "$report" 42
 expect_rc 0
 expect_account_start margin --model
 
 new_case 'Opus ignores Sonnet limits and null five-hour limits'
 account_codator "$home"
-usage_fixture "$home" seat 100
-usage_limits seat '{"five_hour":null,"seven_day_opus":null,"seven_day_sonnet":{"utilization":100}}'
+acct seat 20 100 72
+status_row seat '.windows += [{"label":"Weekly (Sonnet)","used_percent":100}]'
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
 expect_account_start seat --model
 
 new_case 'soonest reset wins before latest reset and ties use lowest name'
 account_codator "$home"
-usage_fixture "$home" latest 0 usable 0 120
-usage_fixture "$home" later-soon 0 usable 0 20
-usage_fixture "$home" z-soon 0 usable 0 2
-usage_fixture "$home" a-soon 0 usable 0 2
-cp "$home/.local/share/codator/claude/z-soon/.claude-usage.json" "$home/.local/share/codator/claude/a-soon/.claude-usage.json"
+acct latest 20 0 120
+acct later-soon 20 0 20
+reset=$(python3 -c 'import time; print(round(time.time()) + 2 * 3600)')
+acct z-soon 20 0 "@$reset"
+acct a-soon 20 0 "@$reset"
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
 expect_account_start a-soon --model
@@ -626,9 +617,9 @@ pick fable-high acct-a drain=soon
 new_case 'Fable-first precedes soonest reset, then ties use the lowest name' reviewer
 account_codator "$home"
 acct spare 20 50 2
-acct z-first 50 0 48
-acct b-first 50 0 48
-cp "$home/.local/share/codator/claude/z-first/.claude-usage.json" "$home/.local/share/codator/claude/b-first/.claude-usage.json"
+reset=$(python3 -c 'import time; print(round(time.time()) + 48 * 3600)')
+acct z-first 50 0 "@$reset"
+acct b-first 50 0 "@$reset"
 pick fable-high b-first drain=later
 pick opus-medium spare drain=soon
 
@@ -845,9 +836,9 @@ expect_err 'eligible accounts are Fable-first: acct-a; use --account NAME or a C
 
 new_case 'invalid snapshot account labels are skipped'
 account_codator "$home"
-usage_fixture "$home" valid 0 usable 0 48
+acct valid 20 0 48
 for bad_label in 'bad name' '_bad' 'éclair' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; do
-    usage_fixture "$home" "$bad_label" 0 usable 0 120
+    acct "$bad_label" 20 0 120
 done
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
@@ -867,8 +858,8 @@ expect_rerun_hint() {
 
 new_case 'refused auto-picked account: retry once on the next account'
 account_codator "$home"
-usage_fixture "$home" first-seat 0 usable 0 72
-usage_fixture "$home" second-seat 0 usable 0 96
+acct first-seat 20 0 72
+acct second-seat 20 0 96
 STUB_START_OK=once STUB_SCREEN=$refusal
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
@@ -883,8 +874,8 @@ expect_calls "$(tab_calls impl-cart)" \
 
 new_case 'refused explicit account: no retry, fails as before'
 account_codator "$home"
-usage_fixture "$home" first-seat 0 usable 0 72
-usage_fixture "$home" second-seat 0 usable 0 96
+acct first-seat 20 0 72
+acct second-seat 20 0 96
 STUB_START_OK=0 STUB_SCREEN=$refusal
 run_launch sh "$launch_sh" --account first-seat opus-medium impl-cart "$brief" "$report" 42
 expect_rc 1
@@ -895,8 +886,8 @@ expect_calls "$(tab_calls impl-cart)" \
 
 new_case 'auto-picked start failure without the refusal line: no retry'
 account_codator "$home"
-usage_fixture "$home" first-seat 0 usable 0 72
-usage_fixture "$home" second-seat 0 usable 0 96
+acct first-seat 20 0 72
+acct second-seat 20 0 96
 STUB_START_OK=0 STUB_SCREEN='claude: some other startup error'
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 1
@@ -908,9 +899,8 @@ expect_calls "$(tab_calls impl-cart)" \
 
 new_case 'refused auto-picked account with no other eligible account: rerun hint'
 account_codator "$home"
-usage_fixture "$home" first-seat 0 usable 0 96
-usage_fixture "$home" out-seat 100 usable 0 72
-usage_limits out-seat '{"seven_day":{"utilization":98,"resets_at":"2099-01-01T00:00:00Z"}}'
+acct first-seat 20 0 96
+acct out-seat 98 100 72
 STUB_START_OK=0 STUB_SCREEN=$refusal
 run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
 expect_rc 1
@@ -922,31 +912,22 @@ expect_calls "$(tab_calls impl-cart)" \
 
 new_case 'Codex retains default despite Claude usage'
 account_codator "$home"
-usage_fixture "$home" claude-seat 0
+acct claude-seat 20 0 72
 run_launch sh "$launch_sh" sol-high impl-cart "$brief" "$report" 42
 expect_rc 0
 expect_out 'task=2468 launch=3579 tab=wA:t7 pane=wA:p7 account=default'
 ! grep -q '|--account|' "$case_dir/calls" || fail 'picked a Claude account for Codex'
+[ ! -e "$case_dir/calls.status" ] || fail 'Codex lane queried Claude status'
 
 new_case 'quota is read only and reports later next out stale without an alert'
-usage_fixture "$home" drain-seat 10
-usage_limits drain-seat '{"seven_day":{"utilization":97,"resets_at":"2099-01-01T00:00:00Z"}}'
-usage_fixture "$home" next-seat 100
-usage_limits next-seat '{"seven_day":{"utilization":20,"resets_at":"2099-02-01T00:00:00Z"}}'
-usage_fixture "$home" pick-seat 100
-usage_limits pick-seat '{"seven_day":{"utilization":20,"resets_at":"2098-01-01T00:00:00Z"}}'
-usage_fixture "$home" out-seat 0
-usage_limits out-seat '{"seven_day":{"utilization":98,"resets_at":"2097-01-01T00:00:00Z"}}'
-usage_fixture "$home" stale-seat 0 usable 1900
-usage_limits stale-seat '{"seven_day":{"utilization":30,"resets_at":"2096-01-01T00:00:00Z"}}'
-# Restore the stale mtime after updating limits.
-python3 - "$home/.local/share/codator/claude/stale-seat/.claude-usage.json" <<'PY'
-import os, sys, time
-stamp = time.time() - 1900
-os.utime(sys.argv[1], (stamp, stamp))
-PY
-usage_fixture "$home" broken 0
-printf '%s\n' '{broken' >"$home/.local/share/codator/claude/broken/.claude-usage.json"
+acct drain-seat 97 10 2099-01-01T00:00:00Z
+acct next-seat 20 100 2099-02-01T00:00:00Z
+acct pick-seat 20 100 2098-01-01T00:00:00Z
+acct out-seat 98 0 2097-01-01T00:00:00Z
+acct stale-seat 30 0 2096-01-01T00:00:00Z
+status_row stale-seat '.launchable = false | .state = "unknown" | .last_good_windows = .windows | .windows = []'
+acct broken 50 0 72
+status_row broken '.launchable = false | .state = "unknown" | .windows = []'
 run_launch sh "$launch_sh" --quota
 expect_rc 0
 expect_out 'account=broken week_used=- fable_used=- reset=- role=stale
@@ -959,8 +940,8 @@ protect=none reason=missing'
 expect_no_calls
 
 new_case 'quota labels the soon pick and makes no alert'
-usage_fixture "$home" soon 0 usable 0 2
-usage_fixture "$home" later 0 usable 0 96
+acct soon 20 0 2
+acct later 20 0 96
 run_launch sh "$launch_sh" --quota
 expect_rc 0
 printf '%s\n' "$out" | grep -q '^account=soon .* role=soon$' || fail 'soon role missing'
@@ -1000,10 +981,89 @@ expect_rc 2
 expect_err '--quota could not read snapshots with python3'
 expect_no_calls
 
-new_case 'quota with no snapshots prints only a missing protect list'
+new_case 'quota with an empty v2 report prints only a missing protect list'
+account_codator "$home"
 run_launch sh "$launch_sh" --quota
 expect_rc 0
 expect_out 'protect=none reason=missing'
+[ -z "$err" ] || fail "empty v2 report warned: $err"
+expect_no_calls
+
+status_failure() {
+    case $2 in
+        missing) status_reason='cannot run Codator' ;;
+        schema1)
+            account_codator "$1"
+            jq '.schema_version = 1' "$repo_dir/tests/fixtures/codator-status-v2.json" >"$1/status.json"
+            status_reason='expected schema 2' ;;
+        usage)
+            account_codator "$1"
+            printf '%s\n' '#!/bin/sh' 'echo "usage: synthetic legacy Codator" >&2' 'exit 2' >"$1/.local/bin/codator"
+            status_reason='command failed' ;;
+        timeout)
+            account_codator "$1"
+            cat >"$1/.local/bin/codator" <<'EOF'
+#!/bin/sh
+exec python3 -c '
+import os, pathlib, signal, sys, time
+
+calls = os.environ["STUB_CALLS"]
+
+def stop(signum, frame):
+    time.sleep(0.1)
+    pathlib.Path(calls + ".status-terminated").touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+pathlib.Path(calls + ".status-pid").write_text(str(os.getpid()))
+time.sleep(15)
+'
+EOF
+            status_reason='timed out' ;;
+    esac
+}
+expect_status_warning() {
+    [ "$err" = "herdr-launch: Codator status unavailable ($status_reason); no account data" ] \
+        || fail "expected one status warning ($status_reason); stderr: $err"
+}
+for status_failure_mode in missing schema1 usage timeout; do
+    new_case "automatic launch uses default on status failure: $status_failure_mode"
+    status_failure "$home" "$status_failure_mode"
+    run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
+    expect_rc 0
+    expect_out 'task=2468 launch=3579 tab=wA:t7 pane=wA:p7 account=default'
+    expect_status_warning
+    ! grep -q '|--account|' "$case_dir/calls" || fail 'unavailable status supplied an account'
+    if [ "$status_failure_mode" = timeout ]; then
+        [ -f "$case_dir/calls.status-terminated" ] || fail 'status process did not finish its SIGTERM handler'
+        if [ -f "$case_dir/calls.status-pid" ] && kill -0 "$(cat "$case_dir/calls.status-pid")" 2>/dev/null; then
+            fail 'status process is still alive after timeout'
+        fi
+    fi
+done
+
+new_case 'four-second status still refuses an Opus launch on a Fable-first account'
+acct seat 50 0 2
+cat >"$home/.local/bin/codator" <<'EOF'
+#!/bin/sh
+/bin/sleep 4
+cat "$HOME/status.json"
+EOF
+run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
+expect_rc 2
+expect_err 'eligible accounts are Fable-first: seat; use --account NAME or a Codex lane'
+expect_no_calls
+
+new_case 'quota and forecast warn once when Codator is missing'
+status_failure "$home" missing
+run_launch sh "$launch_sh" --quota
+expect_rc 0
+expect_out 'protect=none reason=missing'
+expect_status_warning
+run_launch sh "$launch_sh" --forecast seat
+expect_rc 0
+expect_out '{"account": "seat", "status": "unknown"}'
+expect_status_warning
 expect_no_calls
 
 for quota_list in '{broken' '{"protect":["acct-a","acct-c"]}' valid; do
@@ -1067,22 +1127,24 @@ expect_no_calls
 for forecast_state in missing stale unusable malformed bad-week negative-week over-week bad-reset passed-reset future-week; do
     new_case "forecast is unknown for $forecast_state snapshots"
     acct seat 50 0 48
-    forecast_path=$home/.local/share/codator/claude/seat/.claude-usage.json
     case $forecast_state in
-        missing) rm "$forecast_path" ;;
-        stale) usage_fixture "$home" seat 0 usable 1900 48 ;;
-        unusable) usage_fixture "$home" seat 0 error ;;
-        malformed) printf '{broken' >"$forecast_path" ;;
-        bad-week) usage_limits seat '{"seven_day":{"utilization":"50","resets_at":"2099-01-01T00:00:00Z"}}' ;;
+        missing) jq '.accounts = []' "$home/status.json" >"$home/status.tmp"; mv "$home/status.tmp" "$home/status.json" ;;
+        stale|unusable) status_row seat '.launchable = false | .state = "unknown" | .last_good_windows = .windows | .windows = []' ;;
+        malformed) printf '{broken' >"$home/status.json" ;;
+        bad-week) status_row seat '.windows[0].used_percent = "50"' ;;
         negative-week) acct seat -1 0 48 ;;
         over-week) acct seat 101 0 48 ;;
-        bad-reset) usage_limits seat '{"seven_day":{"utilization":50,"resets_at":"bad"}}' ;;
+        bad-reset) status_row seat '.windows[0].resets_at = "bad"' ;;
         passed-reset) acct seat 50 0 -1 ;;
         future-week) acct seat 50 0 169 ;;
     esac
     run_launch sh "$launch_sh" --forecast seat --add-leads 1
     expect_rc 0
     expect_out '{"account": "seat", "status": "unknown"}'
+    if [ "$forecast_state" = malformed ]; then
+        status_reason='invalid JSON'
+        expect_status_warning
+    fi
     expect_no_calls
 done
 
@@ -1170,21 +1232,40 @@ done
 for remote_lane in fable-high opus-high; do
 new_case "remote $remote_lane selection reads target usage in the single existing probe" reviewer
 account_codator "$home"
-usage_fixture "$home" caller-only 0
+acct caller-only 20 0 72
 STUB_TARGET_HOME=$case_dir/target/home
 STUB_TARGET_BIN=$case_dir/target/bin
 mkdir -p "$STUB_TARGET_BIN"
 printf '%s\n' '#!/bin/sh' 'exit 0' >"$STUB_TARGET_BIN/claude"
 chmod 0755 "$STUB_TARGET_BIN/claude"
 account_codator "$STUB_TARGET_HOME"
-usage_fixture "$STUB_TARGET_HOME" target-later 10 usable 0 96
-usage_fixture "$STUB_TARGET_HOME" target-best 30 usable 0 48
+acct_at "$STUB_TARGET_HOME" target-later 20 10 96
+acct_at "$STUB_TARGET_HOME" target-best 20 30 48
 run_launch sh "$launch_sh" --machine devbox --workspace wT --cwd "$work" "$remote_lane" rev-cart "$brief" "$report" 42
 expect_rc 0
 expect_account_start target-best --model
 expect_machine_calls
 ! grep -q '|--account|caller-only|' "$case_dir/calls" || fail 'used caller usage'
+[ "$(cat "$case_dir/calls.status")" = "status --json --model $(if [ "$remote_lane" = fable-high ]; then printf claude-fable-5-2; else printf claude-opus-5-5; fi) claude" ] \
+    || fail 'remote status did not use the lane model'
 case $out in *' drain=later') ;; *) fail 'remote later reason missing' ;; esac
+done
+
+for status_failure_mode in missing schema1 usage; do
+    new_case "remote status failure uses target default: $status_failure_mode"
+    acct caller-only 20 100 48
+    STUB_TARGET_HOME=$case_dir/target/home
+    STUB_TARGET_BIN=$case_dir/target/bin
+    mkdir -p "$STUB_TARGET_HOME" "$STUB_TARGET_BIN"
+    printf '%s\n' '#!/bin/sh' 'exit 0' >"$STUB_TARGET_BIN/claude"
+    chmod 0755 "$STUB_TARGET_BIN/claude"
+    status_failure "$STUB_TARGET_HOME" "$status_failure_mode"
+    run_launch sh "$launch_sh" --machine devbox --workspace wT --cwd "$work" opus-high impl-remote "$brief" "$report" 42
+    expect_rc 0
+    expect_out 'task=2468 launch=3579 tab=wT:t7 pane=wT:p7 machine=devbox account=default'
+    expect_status_warning
+    expect_machine_calls
+    ! grep -q '|--account|' "$case_dir/calls" || fail 'unavailable target status supplied an account'
 done
 
 for bad_pick in 'bad name' '_bad' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'; do
@@ -1216,7 +1297,7 @@ printf '%s\n' '#!/bin/sh' 'exit 0' >"$STUB_TARGET_BIN/claude"
 printf '%s\n' '#!/bin/sh' 'exit 127' >"$STUB_TARGET_BIN/python3"
 chmod 0755 "$STUB_TARGET_BIN/claude" "$STUB_TARGET_BIN/python3"
 account_codator "$STUB_TARGET_HOME"
-usage_fixture "$STUB_TARGET_HOME" eligible 0
+acct_at "$STUB_TARGET_HOME" eligible 20 0 72
 run_launch sh "$launch_sh" --machine devbox --workspace wT --cwd "$work" fable-high rev-cart "$brief" "$report" 42
 expect_rc 0
 expect_out 'task=2468 launch=3579 tab=wT:t7 pane=wT:p7 machine=devbox account=default'
@@ -2692,7 +2773,7 @@ expect_calls "$(tab_calls impl-cart)" \
 
 new_case 'claude --push with a picked account reads the dialog screen once'
 account_codator "$home"
-usage_fixture "$home" seat 0
+acct seat 20 0 72
 STUB_START_OK=0 STUB_SCREEN='WARNING: Loading development channels
 > 1. I am using this for local development'
 run_launch sh "$launch_sh" --push opus-medium impl-cart "$brief" "$report" 42
@@ -3425,8 +3506,8 @@ taskr|set|2468|work=12')"
 new_case '--work: a refused picked account retries with a fresh W12 brief'
 ticket_list
 account_codator "$home"
-usage_fixture "$home" first-seat 0 usable 0 72
-usage_fixture "$home" second-seat 0 usable 0 96
+acct first-seat 20 0 72
+acct second-seat 20 0 96
 STUB_START_OK=once STUB_SCREEN='codator: selected account is ineligible: all applicable usage headroom is exhausted'
 run_launch sh "$launch_sh" --work W12 opus-medium impl-cart "$brief" "$report" 42
 expect_rc 0
@@ -3679,6 +3760,10 @@ candidate_bin=$(CDPATH= cd "$case_dir/candidate-bin" && pwd -P)
 mkdir -p "$home/.local/bin"
 cat >"$home/.local/bin/codator" <<'EOF'
 #!/bin/sh
+if [ "$1" = status ]; then
+    printf '%s\n' '{"schema_version":2,"accounts":[]}'
+    exit 0
+fi
 printf '<%s>' "$@" >>"$STUB_CALLS.functions"
 printf '\n' >>"$STUB_CALLS.functions"
 EOF

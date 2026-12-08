@@ -1,0 +1,48 @@
+{
+  "schema_version": 2,
+  "generated_at": "2099-01-01T00:00:00Z",
+  "evaluated_model": "opus",
+  "providers": [{"provider": "claude", "status": "ok", "error": null}],
+  "accounts": [
+    {
+      "account": "launchable", "provider": "claude", "email": "launchable@example.com",
+      "state": "available", "launchable": true, "headroom_percent": 60,
+      "windows": [
+        {"label": "Weekly (all models)", "used_percent": 40, "remaining_percent": 60, "exhausted": false, "resets_at": "2099-01-04T00:00:00Z", "unavailable": null},
+        {"label": "Weekly (Fable)", "used_percent": 100, "remaining_percent": 0, "exhausted": true, "resets_at": "2099-01-04T00:00:00Z", "unavailable": null}
+      ],
+      "last_good_windows": []
+    },
+    {
+      "account": "exhausted", "provider": "claude", "email": "exhausted@example.com",
+      "state": "exhausted", "launchable": false, "available_at": "2099-01-02T00:00:00Z",
+      "windows": [
+        {"label": "Weekly (all models)", "used_percent": 20, "remaining_percent": 80, "exhausted": false, "resets_at": "2099-01-02T00:00:00Z", "unavailable": null}
+      ],
+      "known_exhausted": [{"scope": "Weekly (Opus)", "until": "2099-01-02T00:00:00Z", "observed_at": "2099-01-01T00:00:00Z"}],
+      "last_good_windows": []
+    },
+    {
+      "account": "fable-first", "provider": "claude", "email": "fable-first@example.com",
+      "state": "available", "launchable": true, "headroom_percent": 50,
+      "windows": [
+        {"label": "Weekly (all models)", "used_percent": 50, "remaining_percent": 50, "exhausted": false, "resets_at": "2099-01-02T00:00:00Z", "unavailable": null},
+        {"label": "Weekly (Fable)", "used_percent": 0, "remaining_percent": 100, "exhausted": false, "resets_at": "2099-01-02T00:00:00Z", "unavailable": null}
+      ],
+      "last_good_windows": []
+    },
+    {
+      "account": "protected", "provider": "claude", "email": "protected@example.com",
+      "state": "available", "launchable": true, "headroom_percent": 14,
+      "windows": [
+        {"label": "Weekly (all models)", "used_percent": 86, "remaining_percent": 14, "exhausted": false, "resets_at": "2099-01-03T00:00:00Z", "unavailable": null}
+      ],
+      "last_good_windows": []
+    },
+    {
+      "account": "unverified", "provider": "claude", "email": "unverified@example.com",
+      "state": "unknown", "launchable": false, "unavailable": "Claude subscription is unverified",
+      "windows": [], "last_good_windows": []
+    }
+  ]
+}

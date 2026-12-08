@@ -294,6 +294,16 @@ new_case() {
     mkdir -p "$home/.local/bin" "$work"
     cat >"$home/.local/bin/codator" <<'EOF'
 #!/bin/sh
+if [ "$1" = status ]; then
+    printf '%s\n' "$*" >>"$CALLS.status"
+    [ "$*" = 'status --json --model claude-opus-5-5 claude' ] || exit 99
+    if [ -f "$HOME/status.json" ]; then
+        cat "$HOME/status.json"
+    else
+        printf '%s\n' '{"schema_version":2,"accounts":[]}'
+    fi
+    exit
+fi
 printf 'codator|%s|%s\n' "$1" "$2" >>"$CALLS"
 EOF
     chmod 0755 "$home/.local/bin/codator"
@@ -1376,18 +1386,21 @@ for first_model in 'bad model' good-model; do
     [ ! -s "$case_dir/calls" ] || fail 'JSON stream made control-plane calls'
 done
 
-# The real shared forecast reader sees only synthetic snapshots in this HOME.
+# The shared forecast reader gets schema 2 from the fake installed Codator.
 lead_usage() {
-    python3 - "$home" "$1" "$2" "${3:-usable}" "${4:-0}" <<'SNAPSHOT'
-import datetime, json, os, pathlib, sys, time
-path = pathlib.Path(sys.argv[1]) / '.local/share/codator/claude/example/.claude-usage.json'
-path.parent.mkdir(parents=True, exist_ok=True)
-path.write_text(json.dumps({'outcome': sys.argv[4], 'snapshot': {'rate_limits': {
-    'seven_day': {'utilization': float(sys.argv[2]), 'resets_at':
-        (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=float(sys.argv[3]))).isoformat()}}}}))
-stamp = time.time() - float(sys.argv[5])
-os.utime(path, (stamp, stamp))
-SNAPSHOT
+    python3 - "$home" "$1" "$2" "${3:-available}" <<'STATUS'
+import datetime, json, pathlib, sys
+
+home, week, hours, state = sys.argv[1:]
+hours = float(hours)
+reset = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)
+used = float(week) if hours > 0 else None
+window = dict(label="Weekly (all models)", used_percent=used, resets_at=reset.isoformat())
+row = dict(account="example", provider="claude", state="available" if state == "available" else "unknown",
+           launchable=state == "available", windows=[window] if state == "available" else [],
+           last_good_windows=[dict(window, stale_display=True)] if state == "stale" else [])
+(pathlib.Path(home) / "status.json").write_text(json.dumps(dict(schema_version=2, accounts=[row])))
+STATUS
 }
 for command in start move; do
     new_case "$command refuses an account that would empty before reset without control-plane calls"
@@ -1399,7 +1412,8 @@ for command in start move; do
     has out ' hours_to_reset='
     has err 'account would empty before reset; choose another --account or use --account-override REASON'
     [ "$(grep -c 'account=example ' "$case_dir/out")" = 1 ] || fail 'forecast line count'
-    [ ! -s "$case_dir/calls" ] || fail 'refusal called taskr, herdr or codator'
+    [ ! -s "$case_dir/calls" ] || fail 'refusal called taskr, herdr or a Codator launch command'
+    [ "$(cat "$case_dir/calls.status")" = 'status --json --model claude-opus-5-5 claude' ] || fail 'wrong status query'
     [ ! -e "$home/.local/state" ] || fail 'created lead state before refusal'
 
     new_case "$command includes the added lead in the refusal forecast"
@@ -1465,11 +1479,9 @@ for forecast_state in missing stale unusable malformed passed-reset; do
     new_case "account guard proceeds with unknown forecast: $forecast_state"
     case $forecast_state in
         missing) ;;
-        stale) lead_usage 90 48 usable 1900 ;;
-        unusable) lead_usage 90 48 error ;;
-        malformed)
-            lead_usage 90 48
-            printf '{broken' >"$home/.local/share/codator/claude/example/.claude-usage.json" ;;
+        stale) lead_usage 90 48 stale ;;
+        unusable) lead_usage 90 48 unknown ;;
+        malformed) printf '{broken' >"$home/status.json" ;;
         passed-reset) lead_usage 90 -1 ;;
     esac
     start --account example
