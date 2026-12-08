@@ -996,15 +996,30 @@ status_failure() {
             account_codator "$1"
             jq '.schema_version = 1' "$repo_dir/tests/fixtures/codator-status-v2.json" >"$1/status.json"
             status_reason='expected schema 2' ;;
-        usage|timeout)
+        usage)
             account_codator "$1"
-            if [ "$2" = usage ]; then
-                printf '%s\n' '#!/bin/sh' 'echo "usage: synthetic legacy Codator" >&2' 'exit 2' >"$1/.local/bin/codator"
-                status_reason='command failed'
-            else
-                printf '%s\n' '#!/bin/sh' 'exec /bin/sleep 10' >"$1/.local/bin/codator"
-                status_reason='timed out'
-            fi ;;
+            printf '%s\n' '#!/bin/sh' 'echo "usage: synthetic legacy Codator" >&2' 'exit 2' >"$1/.local/bin/codator"
+            status_reason='command failed' ;;
+        timeout)
+            account_codator "$1"
+            cat >"$1/.local/bin/codator" <<'EOF'
+#!/bin/sh
+exec python3 -c '
+import os, pathlib, signal, sys, time
+
+calls = os.environ["STUB_CALLS"]
+
+def stop(signum, frame):
+    time.sleep(0.1)
+    pathlib.Path(calls + ".status-terminated").touch()
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+pathlib.Path(calls + ".status-pid").write_text(str(os.getpid()))
+time.sleep(15)
+'
+EOF
+            status_reason='timed out' ;;
     esac
 }
 expect_status_warning() {
@@ -1019,7 +1034,25 @@ for status_failure_mode in missing schema1 usage timeout; do
     expect_out 'task=2468 launch=3579 tab=wA:t7 pane=wA:p7 account=default'
     expect_status_warning
     ! grep -q '|--account|' "$case_dir/calls" || fail 'unavailable status supplied an account'
+    if [ "$status_failure_mode" = timeout ]; then
+        [ -f "$case_dir/calls.status-terminated" ] || fail 'status process did not finish its SIGTERM handler'
+        if [ -f "$case_dir/calls.status-pid" ] && kill -0 "$(cat "$case_dir/calls.status-pid")" 2>/dev/null; then
+            fail 'status process is still alive after timeout'
+        fi
+    fi
 done
+
+new_case 'four-second status still refuses an Opus launch on a Fable-first account'
+acct seat 50 0 2
+cat >"$home/.local/bin/codator" <<'EOF'
+#!/bin/sh
+/bin/sleep 4
+cat "$HOME/status.json"
+EOF
+run_launch sh "$launch_sh" opus-medium impl-cart "$brief" "$report" 42
+expect_rc 2
+expect_err 'eligible accounts are Fable-first: seat; use --account NAME or a Codex lane'
+expect_no_calls
 
 new_case 'quota and forecast warn once when Codator is missing'
 status_failure "$home" missing

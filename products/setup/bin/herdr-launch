@@ -323,14 +323,23 @@ def read_status():
     command = [str(pathlib.Path.home() / ".local/bin/codator"),
                "status", "--json", "--model", model, "claude"]
     try:
-        response = subprocess.run(command, capture_output=True, check=True, timeout=3)
-        data = json.loads(response.stdout)
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as status:
+            try:
+                # Leave room for termination before the target probe's 15-second deadline.
+                output, _ = status.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                status.terminate()
+                try:
+                    status.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    status.kill()
+                return [], "timed out"
     except OSError:
         return [], "cannot run Codator"
-    except subprocess.TimeoutExpired:
-        return [], "timed out"
-    except subprocess.CalledProcessError:
+    if status.returncode != 0:
         return [], "command failed"
+    try:
+        data = json.loads(output)
     except ValueError:
         return [], "invalid JSON"
     if not isinstance(data, dict) or data.get("schema_version") != 2:
