@@ -866,6 +866,27 @@ class AdmissionTest(unittest.TestCase):
         self.assertIn('OOM attribution unknown', result.stderr)
         self.assertEqual(self.events('oom_kill'), [])
 
+    def test_plain_137_with_missing_receipt_keeps_137_and_attribution_unknown(self):
+        # The supervisor runs and exits 137, but its receipt is gone before the
+        # client reads it: the client relays the launcher status, never an OOM line.
+        cg = self.cgroup / 'oom-unit'; cg.mkdir()
+        (cg / 'memory.events').write_text('oom_kill 0\n')
+        (self.runtime / 'accounting').write_text(
+            'MemoryPeak=12345678\nCPUUsageNSec=987654321\nControlGroup=/oom-unit\nResult=exit-code\n')
+        stub = self.bin / 'systemd-run'
+        text = stub.read_text()
+        self.assertIn('os.execv(cmd[0], cmd)', text)
+        stub.write_text(text.replace('os.execv(cmd[0], cmd)',
+                                     "code = __import__('subprocess').run(cmd).returncode; "
+                                     "receipts = list((root / 'slotr').glob('exit-*.json')); "
+                                     "[p.unlink() for p in receipts]; "
+                                     "sys.exit(code if receipts else 99)"))
+        result = self.invoke('run', '--', 'sh', '-c', 'exit 137')
+        self.assertEqual(result.returncode, 137, result.stderr)
+        self.assertIn('OOM attribution unknown', result.stderr)
+        self.assertNotIn('OOM-killed', result.stderr)
+        self.assertEqual(self.events('end')[-1]['slotr_exit_code'], 137)
+
     def test_end_event_keeps_missing_accounting_null(self):
         cases = [('MemoryPeak=18446744073709551615\nCPUUsageNSec=0', None, 0, 'MemoryPeak'),
                  ('MemoryPeak=0\nCPUUsageNSec=[not set]', 0, None, 'CPUUsageNSec'),
