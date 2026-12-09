@@ -804,6 +804,24 @@ class AdmissionTest(unittest.TestCase):
                 self.assertIn('slotr: OOM-killed ' + event['run'], result.stderr)
                 self.assertEqual(self.events('end')[-1]['oom_attribution'], 'oom_kill')
 
+    def test_oom_kill_with_exit_0_fails_and_plain_137_keeps_its_code(self):
+        cg = self.cgroup / 'oom-unit'; cg.mkdir()
+        (self.runtime / 'accounting').write_text(
+            'MemoryPeak=12345678\nCPUUsageNSec=987654321\nControlGroup=/oom-unit\nResult=success\n')
+        for counter, payload, code in ((1, 0, 137), (0, 137, 137)):
+            with self.subTest(counter=counter, payload=payload):
+                (cg / 'memory.events').write_text('oom_kill %d\n' % counter)
+                result = self.invoke('run', '--', 'sh', '-c', 'exit %d' % payload)
+                self.assertEqual(result.returncode, code, result.stderr)
+                end = self.events('end')[-1]
+                self.assertEqual((end['exit_code'], end['slotr_exit_code']), (payload, code))
+                self.assertEqual(end['oom_killed'], bool(counter))
+                if counter:
+                    self.assertIn('slotr: OOM-killed ' + end['run'], result.stderr)
+                    self.assertIn('slotr: FAIL', result.stderr)
+                else:
+                    self.assertNotIn('OOM-killed', result.stderr)
+
     def test_supervisor_records_oom_after_client_is_killed(self):
         cg = self.cgroup / 'oom-unit'; cg.mkdir()
         counter = cg / 'memory.events'; counter.write_text('oom_kill 0\n')
@@ -847,6 +865,27 @@ class AdmissionTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('OOM attribution unknown', result.stderr)
         self.assertEqual(self.events('oom_kill'), [])
+
+    def test_plain_137_with_missing_receipt_keeps_137_and_attribution_unknown(self):
+        # The supervisor runs and exits 137, but its receipt is gone before the
+        # client reads it: the client relays the launcher status, never an OOM line.
+        cg = self.cgroup / 'oom-unit'; cg.mkdir()
+        (cg / 'memory.events').write_text('oom_kill 0\n')
+        (self.runtime / 'accounting').write_text(
+            'MemoryPeak=12345678\nCPUUsageNSec=987654321\nControlGroup=/oom-unit\nResult=exit-code\n')
+        stub = self.bin / 'systemd-run'
+        text = stub.read_text()
+        self.assertIn('os.execv(cmd[0], cmd)', text)
+        stub.write_text(text.replace('os.execv(cmd[0], cmd)',
+                                     "code = __import__('subprocess').run(cmd).returncode; "
+                                     "receipts = list((root / 'slotr').glob('exit-*.json')); "
+                                     "[p.unlink() for p in receipts]; "
+                                     "sys.exit(code if receipts else 99)"))
+        result = self.invoke('run', '--', 'sh', '-c', 'exit 137')
+        self.assertEqual(result.returncode, 137, result.stderr)
+        self.assertIn('OOM attribution unknown', result.stderr)
+        self.assertNotIn('OOM-killed', result.stderr)
+        self.assertEqual(self.events('end')[-1]['slotr_exit_code'], 137)
 
     def test_end_event_keeps_missing_accounting_null(self):
         cases = [('MemoryPeak=18446744073709551615\nCPUUsageNSec=0', None, 0, 'MemoryPeak'),

@@ -24,6 +24,8 @@ enum ExitCode {
     Invalid = 2,
     #[cfg(target_os = "linux")]
     Stopped = 75,
+    #[cfg(target_os = "linux")]
+    OomKilled = 137,
 }
 impl ExitCode {
     fn value(self) -> i32 {

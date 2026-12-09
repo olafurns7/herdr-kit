@@ -550,6 +550,12 @@ fn supervise_child(
     // can discard accounting. These are unit totals, including the supervisor.
     let (memory_peak_bytes, cpu_usage_nsec, accounting_error, oom_killed) = unit_usage(run);
     receipt.oom_killed = oom_killed;
+    // A kill inside the unit can leave the payload's own status at 0, for example
+    // when a killed child's parent still exits cleanly. Such a run never passes.
+    let result = match result {
+        Ok(0) if oom_killed == Some(true) => Ok(crate::ExitCode::OomKilled.value()),
+        other => other,
+    };
     if oom_killed == Some(true)
         && let Err(error) = manager::event(json!({
             "event":"oom_kill", "run":h.run, "unit":format!("{}.service",h.run),
