@@ -118,11 +118,11 @@ and priority. Weight changes never revoke admission; pressure or configured
 lifecycle rules can stop admitted commands.
 
 ```sh
-slotr run --pool heavy --kind tsc --campaign team-a --purpose "type check" \
+slotr run --pool heavy --kind typecheck --campaign team-a --purpose "type check" \
   -- pnpm tsc --noEmit
 ```
 
-The example heavy kinds are `tsc`, `oxlint`, `vitest`, `vitest-lane`, `build`, and `install`.
+The example heavy kinds are `typecheck`, `oxlint`, `vitest`, `vitest-lane`, `build`, and `install`.
 Use `vitest` for one test file or a few, and `vitest-lane` for a whole test lane or an
 eval suite: a lane run can need several times the memory of a single file.
 The example `vitest-lane` reserves 20 GiB and the example keeps 5 GiB free, so
