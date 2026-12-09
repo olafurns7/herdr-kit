@@ -119,7 +119,7 @@ lifecycle rules can stop admitted commands.
 
 ```sh
 slotr run --pool heavy --kind typecheck --campaign team-a --purpose "type check" \
-  -- pnpm tsc --noEmit
+  -- pnpm exec tsrs --noEmit
 ```
 
 The example heavy kinds are `typecheck`, `oxlint`, `vitest`, `vitest-lane`, `build`, and `install`.
