@@ -46,7 +46,7 @@ slotr run --pool runtime --campaign <campaign> --purpose "<what for>" \
   sandboxed agent tool shell.
 - Heavy one-shot commands (type checks, lint, tests, builds, installs) go
   through the host's heavy pool when it has one:
-  `slotr run --pool heavy --kind tsc --campaign <campaign> --purpose "<what for>" -- <command>`.
+  `slotr run --pool heavy --kind typecheck --campaign <campaign> --purpose "<what for>" -- <command>`.
   See [usage.md](usage.md#heavy-one-shot-commands).
 - Never stop another campaign's run to enforce priority. Keep your request
   queued and ask the host that runs the taskr hub (if any) through taskr with campaign,

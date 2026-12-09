@@ -669,11 +669,11 @@ class AdmissionTest(unittest.TestCase):
 
     def test_unknown_kind_lists_selected_pool_and_never_admits(self):
         self.cfg['heavy'] = dict(kinds={name: dict(cost_mib=6144)
-                                      for name in ('vitest', 'tsc', 'oxlint', 'install', 'build')})
+                                      for name in ('vitest', 'typecheck', 'oxlint', 'install', 'build')})
         self.write_config()
         marker = self.root / 'payload'
-        for pool, kind, valid in (('heavy', 'tests', 'build, install, oxlint, tsc, vitest'),
-                                  ('heavy', 'lint', 'build, install, oxlint, tsc, vitest'),
+        for pool, kind, valid in (('heavy', 'tests', 'build, install, oxlint, typecheck, vitest'),
+                                  ('heavy', 'lint', 'build, install, oxlint, typecheck, vitest'),
                                   ('runtime', 'build', 'dev-stack'),
                                   ('heavy', 'build', 'none')):
             with self.subTest(pool=pool, kind=kind, valid=valid):

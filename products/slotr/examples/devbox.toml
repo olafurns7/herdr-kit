@@ -31,7 +31,7 @@ default_cost_mib = 6144
 # A run past one hour is stopped as lease_expired when another campaign waits.
 max_lease = "1h"
 campaign_cap = 0
-[pools.heavy.kinds.tsc]
+[pools.heavy.kinds.typecheck]
 cost_mib = 6144
 [pools.heavy.kinds.oxlint]
 cost_mib = 6144
