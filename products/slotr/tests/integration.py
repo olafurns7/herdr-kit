@@ -804,6 +804,24 @@ class AdmissionTest(unittest.TestCase):
                 self.assertIn('slotr: OOM-killed ' + event['run'], result.stderr)
                 self.assertEqual(self.events('end')[-1]['oom_attribution'], 'oom_kill')
 
+    def test_oom_kill_with_exit_0_fails_and_plain_137_keeps_its_code(self):
+        cg = self.cgroup / 'oom-unit'; cg.mkdir()
+        (self.runtime / 'accounting').write_text(
+            'MemoryPeak=12345678\nCPUUsageNSec=987654321\nControlGroup=/oom-unit\nResult=success\n')
+        for counter, payload, code in ((1, 0, 137), (0, 137, 137)):
+            with self.subTest(counter=counter, payload=payload):
+                (cg / 'memory.events').write_text('oom_kill %d\n' % counter)
+                result = self.invoke('run', '--', 'sh', '-c', 'exit %d' % payload)
+                self.assertEqual(result.returncode, code, result.stderr)
+                end = self.events('end')[-1]
+                self.assertEqual((end['exit_code'], end['slotr_exit_code']), (payload, code))
+                self.assertEqual(end['oom_killed'], bool(counter))
+                if counter:
+                    self.assertIn('slotr: OOM-killed ' + end['run'], result.stderr)
+                    self.assertIn('slotr: FAIL', result.stderr)
+                else:
+                    self.assertNotIn('OOM-killed', result.stderr)
+
     def test_supervisor_records_oom_after_client_is_killed(self):
         cg = self.cgroup / 'oom-unit'; cg.mkdir()
         counter = cg / 'memory.events'; counter.write_text('oom_kill 0\n')

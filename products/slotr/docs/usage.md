@@ -170,6 +170,11 @@ security policy.
 - Normal workload exit codes are relayed, and the client ends with
   `slotr: PASS RUN` or `slotr: FAIL RUN: exit N` on stderr.
 - A run killed at its `MemoryMax` returns 137.
+- A run whose unit records a kernel OOM kill but whose command exits 0
+  returns 137, never 0, with `slotr: OOM-killed RUN` on stderr; the `end`
+  event keeps `exit_code` 0 and records `slotr_exit_code` 137. Exit 137 alone
+  does not mean OOM (a plain exit 137 or a SIGKILL also gives it): classify
+  OOM by the `slotr: OOM-killed` line or the `end` event's `oom_killed: true`.
 - A signal returns 128 + the signal number.
 - 2 means a CLI, config, platform, or manager failure.
   The flock guard also uses 2 for a protected target or uncertain policy/syntax.
