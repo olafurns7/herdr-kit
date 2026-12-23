@@ -581,6 +581,144 @@ exec /bin/cp "$@"
     assert not (h / '.local/bin/codator').exists()
     assert not (h / '.agents/skills/herdr-fleet').exists()
 
+    def session_group(config, matcher='^(startup|resume|clear|compact|fork)$'):
+        return {'matcher': matcher, 'hooks': [
+            {'type': 'command', 'command': f"bash '{config}/hooks/herdr-agent-state.sh' session", 'timeout': 10}]}
+
+    h = case('fleet collapses the four legacy SessionStart registrations per Claude home and on rerun')
+    claude_homes = [h / '.claude', *(h / '.local/share/codator/claude' / f'account{i}' / 'native'
+                                     for i in range(1, 4))]
+    legacy = [session_group(config) for config in claude_homes]
+    first = {'hooks': [{'type': 'command', 'command': 'printf first'}]}
+    last = {'hooks': [{'type': 'command', 'command': 'printf last'}]}
+    mixed = {**legacy[2], 'hooks': [*legacy[2]['hooks'], *last['hooks']]}
+    other_matcher = session_group(claude_homes[0], 'resume')
+    original = {'unrelated': {'keep': 42}, 'hooks': {
+        'SessionStart': [first, legacy[0], legacy[1], mixed, last, legacy[3], legacy[3], other_matcher],
+        'Stop': [legacy[0], legacy[1]]}}
+    for config in claude_homes:
+        write(config / 'settings.json', json.dumps(original))
+        executable(config / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+    default_settings = claude_homes[0] / 'settings.json'
+    default_settings.chmod(0o600)
+    record(h, '.claude/settings.json', sha(default_settings))
+    run(h, '--fleet')
+    for config in claude_homes:
+        settings = config / 'settings.json'
+        repaired = json.loads(settings.read_text())
+        assert repaired == {**original, 'hooks': {**original['hooks'], 'SessionStart': [
+            first, legacy[0], {**mixed, 'hooks': last['hooks']}, last, other_matcher]}}
+    assert default_settings.stat().st_mode & 0o777 == 0o600
+    before = {config: (config / 'settings.json').read_bytes() for config in claude_homes}
+    run(h, '--fleet')
+    assert all((config / 'settings.json').read_bytes() == data for config, data in before.items())
+
+    for shared in ('directory', 'settings', 'kept settings', 'outside settings', 'dotfiles'):
+        h = case(f'legacy SessionStart repair respects shared Claude {shared}')
+        default = h / '.claude'
+        native = h / '.local/share/codator/claude/account/native'
+        settings = default / 'settings.json'
+        target = {'outside settings': h.parent / 'outside.json',
+                  'dotfiles': h / 'dotfiles/claude-settings.json'}.get(shared, settings)
+        legacy = [session_group(default), session_group(native)] * 2
+        original = {'hooks': {'SessionStart': legacy}}
+        write(target, json.dumps(original))
+        executable(default / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+        if shared == 'directory':
+            native.parent.mkdir(parents=True)
+            native.symlink_to(default, target_is_directory=True)
+        elif shared == 'dotfiles':
+            settings.symlink_to(target)
+        else:
+            native.mkdir(parents=True)
+            (native / 'settings.json').symlink_to(target)
+        if shared == 'kept settings':
+            write(h / '.config/herdr-setup/keep', str((native / 'settings.json').relative_to(h)) + '\n')
+            record(h, '.claude/settings.json', sha(target))
+        out = run(h, '--fleet')
+        if shared in ('kept settings', 'outside settings', 'dotfiles'):
+            assert target.read_text() == json.dumps(original)
+            if shared == 'kept settings':
+                assert 'nothing to keep' not in out
+            elif shared == 'dotfiles':
+                assert 'skipping SessionStart repair' in out
+            else:
+                assert 'skipping SessionStart repair' not in out
+        else:
+            expected = {'hooks': {'SessionStart': legacy[:1]}}
+            assert json.loads(settings.read_text()) == expected
+            assert json.loads((native / 'settings.json').read_text()) == expected
+        link = {'directory': native, 'dotfiles': settings}.get(shared, native / 'settings.json')
+        assert link.is_symlink()
+
+    h = case('legacy SessionStart repair skips dotfiles settings without a legacy hook silently')
+    target = h / 'dotfiles/claude-settings.json'
+    original = '{"theme":"dark"}\n'
+    write(target, original)
+    settings = h / '.claude/settings.json'
+    settings.parent.mkdir()
+    settings.symlink_to(target)
+    out = run(h, '--fleet')
+    assert 'skipping SessionStart repair' not in out
+    assert settings.is_symlink() and target.read_text() == original
+
+    h = case('legacy SessionStart shared settings keep the first registered script that exists')
+    default = h / '.claude'
+    natives = [h / '.local/share/codator/claude' / f'account{i}' / 'native' for i in range(3)]
+    settings = default / 'settings.json'
+    legacy = [session_group(config) for config in (default, *reversed(natives))]
+    write(settings, json.dumps({'hooks': {'SessionStart': legacy}}))
+    for native in natives:
+        executable(native / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+        (native / 'settings.json').symlink_to(settings)
+    run(h, '--fleet')
+    assert json.loads(settings.read_text()) == {'hooks': {'SessionStart': [legacy[1]]}}
+    assert all((native / 'settings.json').is_symlink() for native in natives)
+
+    h = case('notifications repair a native home using a working registration from another home')
+    native = h / '.local/share/codator/claude/account/native'
+    other = h / '.local/share/codator/claude/other/native'
+    settings = native / 'settings.json'
+    legacy = [session_group(h / '.claude'), session_group(other)]
+    write(settings, json.dumps({'hooks': {'SessionStart': legacy}}))
+    for config in (native, other):
+        executable(config / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+    run(h, '--notifications')
+    assert json.loads(settings.read_text()) == {'hooks': {'SessionStart': [legacy[1]]}}
+
+    for problem in ('no registered script', 'malformed JSON', 'no jq'):
+        h = case(f'legacy SessionStart repair warns and preserves recorded settings with {problem}')
+        default = h / '.claude'
+        settings = default / 'settings.json'
+        original = json.dumps({'hooks': {'SessionStart': [session_group(default)] * 2}})
+        extra = None
+        if problem == 'malformed JSON':
+            original = original[:-1]
+        if problem == 'no jq':
+            executable(default / 'hooks/herdr-agent-state.sh', '#!/bin/sh\nexit 0\n')
+            no_jq_bin = h.parent / 'no-jq'
+            no_jq_bin.mkdir()
+            for command in ('awk', 'cat', 'chmod', 'cmp', 'cp', 'cut', 'dirname', 'env', 'grep',
+                            'head', 'ln', 'mkdir', 'mktemp', 'mv', 'readlink', 'rm', 'sed',
+                            'sh', 'sort', 'stat', 'tail', 'tr', 'uname', 'wc'):
+                binary_path = shutil.which(command)
+                if binary_path:
+                    (no_jq_bin / command).symlink_to(binary_path)
+            for command in ('sha256sum', 'shasum', 'openssl'):
+                binary_path = shutil.which(command)
+                if binary_path:
+                    (no_jq_bin / command).symlink_to(binary_path)
+                    break
+            extra = {'PATH': f'{stubs}:{no_jq_bin}'}
+        write(settings, original)
+        record(h, '.claude/settings.json', sha(settings))
+        out = run(h, '--fleet', extra=extra)
+        expected_warning = {'no registered script': 'no registered herdr-agent-state.sh script exists',
+                            'malformed JSON': 'left SessionStart hooks unchanged',
+                            'no jq': 'jq is required to repair'}[problem]
+        assert expected_warning in out, out
+        assert settings.read_text() == original
+
     h = case('notification fragments are explicit, idempotent, and preserve unrelated keys')
     for dest in ('.claude/settings.json', '.codex/hooks.json'):
         write(h / dest, '{"unrelated":{"keep":42},"hooks":{}}\n')

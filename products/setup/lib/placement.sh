@@ -157,6 +157,7 @@ is_managed() {
             .local/state/taskr/server.url | \
             .config/systemd/user/taskr.service | \
             .claude/CLAUDE.md | .claude/settings.json | .claude/statusline.sh | \
+            .local/share/codator/claude/*/native/settings.json | \
             .codex/AGENTS.md | .codex/config.toml | .codex/hooks.json | \
             .local/bin/cdx | .local/bin/cdl | .local/bin/herdr-launch | .local/bin/herdr-codex-identity | .local/bin/herdr-loop | .local/bin/herdr-worktrees | .local/bin/herdr-lead | .local/bin/herdr-hub | .local/bin/kit-pr | .local/bin/kit-prompt | \
             .config/opencode/plugins/taskr-hook.js | \
@@ -410,7 +411,10 @@ place() {
     fi
 
     if [ -f "$place_dest" ]; then
-        place_recorded=$(record_get "$place_rel")
+        place_recorded=
+        if [ "$place_rel" != .claude/settings.json ] || [ ! -f "$work_dir/claude-settings-repair-protected" ]; then
+            place_recorded=$(record_get "$place_rel")
+        fi
         if [ -n "$place_recorded" ] && [ "$(file_hash "$place_dest")" = "$place_recorded" ]; then
             if replace_file "$place_src" "$place_dest" "$place_mode"; then
                 printf 'UPDATE %s (unchanged since last install)\n' "$place_dest"
