@@ -163,5 +163,42 @@
     "prefixes": [
       "impl"
     ]
+  },
+  "gemini-neon-high": {
+    "kind": "agy",
+    "model": "gemini-4-neon-high",
+    "effort": "high",
+    "prefixes": [
+      "rev",
+      "arch",
+      "orch"
+    ]
+  },
+  "gemini-neon-xhigh": {
+    "kind": "agy",
+    "model": "gemini-4-neon-xhigh",
+    "effort": "xhigh",
+    "prefixes": [
+      "rev",
+      "arch"
+    ]
+  },
+  "gemini-carbon-high": {
+    "kind": "agy",
+    "model": "gemini-4-carbon-high",
+    "effort": "high",
+    "prefixes": [
+      "impl",
+      "rs"
+    ]
+  },
+  "gemini-hydrogen-high": {
+    "kind": "agy",
+    "model": "gemini-4-hydrogen-high",
+    "effort": "high",
+    "prefixes": [
+      "impl",
+      "gather"
+    ]
   }
 }

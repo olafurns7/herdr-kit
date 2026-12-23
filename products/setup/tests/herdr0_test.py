@@ -404,6 +404,32 @@ class Herdr0(unittest.TestCase):
         self.assertIn(["label", "--json", "t5", "agent=codex", "agent_name=impl-e", "agent_session="],
                       self.calls())
 
+    def test_agy_agent_session_from_args(self):
+        ws = self.workspace()["workspace"]["workspace_id"]
+        cases = [("rev-a", ["--model", "gemini-4-neon-high", "--conversation", "S-1"], "S-1"),
+                 ("rev-b", ["--conversation=S-2"], "S-2"),
+                 ("rev-c", ["--resume", "S-3", "--mode", "auto"], "S-3"),
+                 ("rev-d", ["--resume=S-4"], "S-4"),
+                 ("rev-e", ["-r", "S-5"], "S-5"),
+                 ("rev-f", ["-r=S-6"], "S-6")]
+        for _ in range(len(cases)):
+            self.js("tab", "create", "--workspace", ws)
+        s = self.fake()
+        s["on_send"] = [{"match": "agy", "status": "idle", "foreground": "agy"}]
+        self.put(s)
+        for n, (name, args, sid) in enumerate(cases, 1):
+            r = self.js("agent", "start", name, "--kind", "agy", "--pane", f"{ws}:p{n}", "--timeout", "2000",
+                        "--", *args)
+            self.assertEqual(r["agent"]["agent_session"]["value"], sid, name)
+            self.assertIn(["label", "--json", f"t{n}", "agent=agy", f"agent_name={name}",
+                           f"agent_session={sid}"], self.calls())
+        self.assertEqual(self.js("agent", "get", "rev-a")["agent"]["agent_session"]["value"], "S-1")
+        r = self.js("agent", "start", "rev-fresh", "--kind", "agy", "--pane", f"{ws}:p{len(cases) + 1}",
+                    "--timeout", "2000", "--", "--model", "gemini-4-neon-high", "--conversation", "--mode")
+        self.assertNotIn("agent_session", r["agent"])
+        self.assertIn(["label", "--json", f"t{len(cases) + 1}", "agent=agy", "agent_name=rev-fresh",
+                       "agent_session="], self.calls())
+
     def test_send_and_keys_run_without_the_callers_terminal_identity(self):
         ws = self.workspace()["workspace"]["workspace_id"]
         open(os.path.join(self.state, "env.jsonl"), "w").close()

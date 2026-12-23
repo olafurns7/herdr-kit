@@ -94,5 +94,6 @@
   "permissions": {
     "defaultMode": "bypassPermissions"
   },
+  "autoMemoryEnabled": false,
   "skipDangerousModePermissionPrompt": true
 }

@@ -402,7 +402,7 @@ else: sys.exit(98)
                        'then follow the waiting rule; it applies only then.')
         prompt += waiting
         actual = json.loads((work / 'cdl').read_text())
-        settings = ('{"autoCompactEnabled":true,"autoCompactWindow":' + str(window) + ',"enabledPlugins":'
+        settings = ('{"autoMemoryEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":' + str(window) + ',"enabledPlugins":'
                     '{"posthog@claude-plugins-official":false,"slack@claude-plugins-official":false}}')
         expected = dict(args=[*account,'--model',model,'--effort','high',
                               '--settings',settings,'--mcp-config',str(config),

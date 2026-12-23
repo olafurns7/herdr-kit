@@ -552,7 +552,7 @@ if [ "${HERDR_KIT_BACKEND:-}" = hc ]; then
     herdr agent label "hub-$root" --kind "$kind" --pane "$pane" -- "$@" >/dev/null ||
         printf 'herdr-hub: could not label pane %s as agent hub-%s; herdr pane get shows no agent there\n' "$pane" "$root" >&2
 fi
-set -- --model "$model" --effort "$effort" --settings '{"autoCompactEnabled":true,"autoCompactWindow":'"$compact_window"',"enabledPlugins":{"posthog@claude-plugins-official":false,"slack@claude-plugins-official":false}}' \
+set -- --model "$model" --effort "$effort" --settings '{"autoMemoryEnabled":false,"autoCompactEnabled":true,"autoCompactWindow":'"$compact_window"',"enabledPlugins":{"posthog@claude-plugins-official":false,"slack@claude-plugins-official":false}}' \
     --mcp-config "$mcp_config" --dangerously-load-development-channels server:taskr "$@" -- "$prompt"
 [ -z "$account" ] || set -- --account "$account" "$@"
 exec "$herdr_bin_dir/cdl" "$@"
