@@ -1309,8 +1309,29 @@ class AdmissionTest(unittest.TestCase):
         self.assertGreater(admit['waited_ms'], 0)
         self.assertEqual(admit['waited_ms'], int(max(0, (raw['admitted_at'] - raw['since']) * 1000)))
         self.assertGreaterEqual(admit['waited_ms'], 30000)
-        self.assertEqual(list(admit['held_ms']), ['no_slot'])
-        self.assertTrue(30000 <= admit['held_ms']['no_slot'] <= admit['waited_ms'], admit)
+
+    def test_admit_splits_the_wait_by_reason(self):
+        self.configure_clock()
+        # Every change below happens while the waiter sleeps, so its next poll meets it.
+        self.cfg.update(runtime_slots=1, queue_poll_ms=2500)
+        self.write_config()
+        holder, p1 = self.start('holder')
+        self.admitted('holder', p1)
+        _, p2 = self.start('waiter')
+        log = self.logs[-1]
+        self.wait(lambda: 'waiting: no_slot' in log.read_text())
+        self.set_stats(10000)
+        self.advance(30)
+        holder.terminate(); holder.wait(timeout=3)
+        self.wait(lambda: 'waiting: memory_budget' in log.read_text())
+        self.set_stats(20000)
+        self.advance(60)
+        h = self.admitted('waiter', p2)
+        admit = self.wait(lambda: next((e for e in self.events('admit') if e['run'] == h['run']), None))
+        held = admit['held_ms']
+        self.assertEqual(sorted(held), ['memory_budget', 'no_slot'])
+        self.assertTrue(30000 <= held['no_slot'] < 60000 <= held['memory_budget'], admit)
+        self.assertLessEqual(sum(held.values()), admit['waited_ms'])
 
     def test_stop_only_registered_unit_and_test_seams_gated(self):
         self.assertEqual(self.invoke("stop", "unrelated.service").returncode, 2)

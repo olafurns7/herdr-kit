@@ -44,7 +44,7 @@ declared cost, the per-job memory cap, or the watchdog policy.
   kernel compact fragmented memory raises it while the host has memory to
   spare, and holding other jobs back does not help. High PSI therefore counts,
   for admission, recovery and the watchdog, only while `MemAvailable` is below
-  `psi_below_available_mib`.
+  `psi_below_available_mib` or cannot be read.
 - The optional load gate compares load1 per logical core with
   `load1_per_core_max`. A zero load limit turns that gate off.
 - Port probes check both 127.0.0.1 and ::1 when IPv6 is available. Port
@@ -266,7 +266,9 @@ systemd-run receives only valid environment variable names via
   Each `admit` event carries `waited_ms`, the whole milliseconds from entering
   the queue to admission, clamped at 0; a request cancelled while queued writes
   no admit event, so it is not counted. `held_ms` splits that time by wait
-  reason: each poll adds the time since the last one to the reason it finds.
+  reason: the time between two polls counts for the reason the first one found.
+  The moment before the first poll is in `waited_ms` only, and a paused waiter
+  counts its pause for its last reason. Older state writers drop these counts.
 - `admit` also records `kind`, the requested `--kind` name, or null for
   explicit `--cost` and default-cost requests. `cost_mib` remains the resolved
   admission cost. The requested kind is retained in queue and holder state.

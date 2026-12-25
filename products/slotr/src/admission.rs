@@ -920,6 +920,8 @@ mod tests {
             fresh.scheduling.last_pressure_stop_at = None;
             assert_eq!(gate(&fresh, &sample), never_stopped, "{available:?}");
         }
+        // The watchdog has no other check for unknown memory.
+        assert!(psi_counts(&sample, &cfg));
         // Missing PSI data stays closed however much memory is free.
         sample.available_mib = Some(limit);
         sample.psi_full_avg60 = None;
