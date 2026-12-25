@@ -44,16 +44,24 @@ pub fn outstanding(s: &State, obs: &BTreeMap<String, Observation>, cfg: &Config)
         })
         .sum()
 }
+/// PSI is machine-wide, and compaction for huge pages raises it while the host has
+/// memory to spare. High PSI counts only when memory is low.
+pub fn psi_counts(sample: &Stats, cfg: &Config) -> bool {
+    sample
+        .available_mib
+        .is_none_or(|v| v < cfg.admission.psi_below_available_mib as f64)
+}
 pub fn healthy(sample: &Stats, cfg: &Config) -> bool {
+    let psi_counts = psi_counts(sample, cfg);
     sample
         .available_mib
         .is_some_and(|v| v >= cfg.watchdog.stop_available_mib as f64)
         && sample
             .psi_full_avg10
-            .is_some_and(|v| v < cfg.watchdog.stop_psi_full_avg10_min)
+            .is_some_and(|v| !psi_counts || v < cfg.watchdog.stop_psi_full_avg10_min)
         && sample
             .psi_full_avg60
-            .is_some_and(|v| v <= cfg.admission.psi_full_avg60_max)
+            .is_some_and(|v| !psi_counts || v <= cfg.admission.psi_full_avg60_max)
 }
 pub fn pressure_stop(s: &State) -> Option<f64> {
     let legacy = s
@@ -495,7 +503,7 @@ pub fn decide(
         }
         if sample
             .psi_full_avg60
-            .is_none_or(|v| v > cfg.admission.psi_full_avg60_max)
+            .is_none_or(|v| psi_counts(sample, cfg) && v > cfg.admission.psi_full_avg60_max)
         {
             return (None, Some("psi"));
         }
@@ -873,12 +881,52 @@ mod tests {
             evaluate(&s, &s.queue[2], &cfg, &obs, &sample, 1000.0).1,
             Some("memory_budget")
         );
-        sample.available_mib = Some(20.5 * 1024.0);
+        sample.available_mib = Some((cfg.admission.reserve_mib + 512) as f64);
         sample.psi_full_avg60 = Some(cfg.admission.psi_full_avg60_max + 1.0);
         assert_eq!(
             evaluate(&s, &s.queue[2], &cfg, &obs, &sample, 1000.0).1,
             Some("psi")
         );
+    }
+    #[test]
+    fn high_psi_is_pressure_only_while_memory_is_low() {
+        let (cfg, mut s, mut sample) = backfill_fixture();
+        s.queue.remove(0);
+        s.scheduling.last_pressure_stop_at = Some(0.0);
+        s.healthy_since = Some(0.0);
+        let limit = cfg.admission.psi_below_available_mib as f64;
+        sample.psi_full_avg10 = Some(100.0);
+        sample.psi_full_avg60 = Some(100.0);
+        let gate = |s: &State, sample: &Stats| {
+            decide(
+                s,
+                &s.queue[0],
+                &cfg,
+                &BTreeMap::new(),
+                sample,
+                1000.0,
+                |_| true,
+            )
+            .1
+        };
+        for (available, after_stop, never_stopped) in [
+            (Some(limit), None, None),
+            (Some(limit - 1.0), Some("recovery"), Some("psi")),
+            (None, Some("recovery"), Some("memory_budget")),
+        ] {
+            sample.available_mib = available;
+            assert_eq!(gate(&s, &sample), after_stop, "{available:?}");
+            let mut fresh = s.clone();
+            fresh.scheduling.last_pressure_stop_at = None;
+            assert_eq!(gate(&fresh, &sample), never_stopped, "{available:?}");
+        }
+        // Missing PSI data stays closed however much memory is free.
+        sample.available_mib = Some(limit);
+        sample.psi_full_avg60 = None;
+        assert_eq!(gate(&s, &sample), Some("recovery"));
+        sample.psi_full_avg60 = Some(0.0);
+        sample.psi_full_avg10 = None;
+        assert_eq!(gate(&s, &sample), Some("recovery"));
     }
     #[test]
     fn backfill_limit_survives_serialization_staleness_and_turn_changes() {

@@ -32,6 +32,7 @@ file = "" # empty disables the file; ~/ expands to the home directory
 [admission]
 reserve_mib = 5120
 psi_full_avg60_max = 5.0
+psi_below_available_mib = 12288 # high PSI counts only below this available memory
 load1_per_core_max = 0.0 # 0 disables the load gate
 recovery_healthy_seconds = 30.0
 queue_poll_ms = 1000

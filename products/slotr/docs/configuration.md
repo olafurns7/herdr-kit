@@ -196,6 +196,7 @@ when cap is zero. Zero-weight campaigns retain spare-capacity borrowing. See
 | --- | --- | --- |
 | `reserve_mib` | `5120` | Memory that must remain after admission |
 | `psi_full_avg60_max` | `5.0` | Maximum full-memory PSI avg60 on admission |
+| `psi_below_available_mib` | `12288` | High PSI counts, here and in the watchdog, only below this available memory; a value above MemTotal makes it always count |
 | `load1_per_core_max` | `0.0` | Maximum load1 / logical cores; 0 disables |
 | `recovery_healthy_seconds` | `30.0` | Continuous observed health required after a pressure stop |
 | `queue_poll_ms` | `1000` | Positive waiter polling interval |

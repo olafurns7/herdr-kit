@@ -315,7 +315,7 @@ fn supervise_child(
     eprintln!("slotr: admitted {}", h.run);
     let result = (|| {
         let _ = manager::event(
-            json!({"event":"admit","run":h.run,"pool":h.request.pool,"kind":h.request.kind,"cmd":cmd,"campaign":h.request.campaign,"backfill_for":h.backfill_for,"cost_mib":h.request.cost_mib,"weight":h.request.level,"level":h.request.level,"policy_generation":h.request.policy_generation,"waited_ms":((h.admitted_at - h.request.since) * 1000.0).max(0.0) as u64}),
+            json!({"event":"admit","run":h.run,"pool":h.request.pool,"kind":h.request.kind,"cmd":cmd,"campaign":h.request.campaign,"backfill_for":h.backfill_for,"cost_mib":h.request.cost_mib,"weight":h.request.level,"level":h.request.level,"policy_generation":h.request.policy_generation,"waited_ms":((h.admitted_at - h.request.since) * 1000.0).max(0.0) as u64,"held_ms":h.request.held_ms}),
         );
         manager::hook(cfg, "on_admit", &h, "admitted");
         let mut memory_count: u32 = 0;
@@ -357,9 +357,10 @@ fn supervise_child(
                 } else {
                     0
                 };
-                psi_count = if sample
-                    .psi_full_avg10
-                    .is_some_and(|v| v >= cfg.watchdog.stop_psi_full_avg10_min)
+                psi_count = if admission::psi_counts(&sample, cfg)
+                    && sample
+                        .psi_full_avg10
+                        .is_some_and(|v| v >= cfg.watchdog.stop_psi_full_avg10_min)
                 {
                     psi_count.saturating_add(1)
                 } else {
@@ -731,6 +732,7 @@ fn warn_once_when_an_effective_head_returns() {
         since: 0.0,
         seen_at: 10.0,
         stop_claimed_by: None,
+        held_ms: BTreeMap::new(),
     };
     let holder = Holder {
         request: request(0, "A"),

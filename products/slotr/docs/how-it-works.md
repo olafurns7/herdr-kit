@@ -9,7 +9,7 @@ pools, both of these hold:
 
 ```text
 MemAvailable - sum(max(0, holder.reservation_mib - holder.anon_mib)) - request.cost_mib >= reserve_mib
-PSI full avg60 <= psi_full_avg60_max
+PSI full avg60 <= psi_full_avg60_max, or MemAvailable >= psi_below_available_mib
 ```
 
 A holder's reservation is the smaller of its declared cost and its class's
@@ -40,6 +40,11 @@ declared cost, the per-job memory cap, or the watchdog policy.
   minus the reserve are rejected before queueing.
 - Unknown anonymous memory gets zero resident credit; file cache gets none.
 - Missing memory or PSI data fails closed for admission.
+- PSI is measured for the whole machine. A huge page request that makes the
+  kernel compact fragmented memory raises it while the host has memory to
+  spare, and holding other jobs back does not help. High PSI therefore counts,
+  for admission, recovery and the watchdog, only while `MemAvailable` is below
+  `psi_below_available_mib`.
 - The optional load gate compares load1 per logical core with
   `load1_per_core_max`. A zero load limit turns that gate off.
 - Port probes check both 127.0.0.1 and ::1 when IPv6 is available. Port
@@ -260,7 +265,8 @@ systemd-run receives only valid environment variable names via
 - Events append to `${XDG_STATE_HOME:-~/.local/state}/slotr/events.jsonl`.
   Each `admit` event carries `waited_ms`, the whole milliseconds from entering
   the queue to admission, clamped at 0; a request cancelled while queued writes
-  no admit event, so it is not counted.
+  no admit event, so it is not counted. `held_ms` splits that time by wait
+  reason: each poll adds the time since the last one to the reason it finds.
 - `admit` also records `kind`, the requested `--kind` name, or null for
   explicit `--cost` and default-cost requests. `cost_mib` remains the resolved
   admission cost. The requested kind is retained in queue and holder state.

@@ -105,6 +105,7 @@ pub fn run(args: Run, cfg: &Config) -> Result<i32> {
             since: manager::now(),
             seen_at: manager::now(),
             stop_claimed_by: None,
+            held_ms: BTreeMap::new(),
         });
         Ok((seq, ticket))
     })?;
@@ -132,6 +133,7 @@ pub fn run(args: Run, cfg: &Config) -> Result<i32> {
                         .iter_mut()
                         .find(|q| q.enqueue_seq == seq)
                         .ok_or_else(|| anyhow::anyhow!("ticket disappeared"))?;
+                    let polled_ms = ((now - q.seen_at) * 1000.0).max(0.0) as u64;
                     q.seen_at = now;
                     let policy = policy::read()?;
                     policy.refresh(s, cfg);
@@ -146,8 +148,10 @@ pub fn run(args: Run, cfg: &Config) -> Result<i32> {
                     if reason.is_none() && !legacy_ok {
                         reason = Some("legacy_lock");
                     }
-                    if reason.is_some() {
-                        return Ok((None, reason));
+                    if let Some(reason) = reason {
+                        let q = s.queue.iter_mut().find(|q| q.enqueue_seq == seq).unwrap();
+                        *q.held_ms.entry(reason.into()).or_default() += polled_ms;
+                        return Ok((None, Some(reason)));
                     }
                     let backfill_for = admission::backfill_for(s, &q, cfg, &obs, &sample, now);
                     if let Some(first) = backfill_for {

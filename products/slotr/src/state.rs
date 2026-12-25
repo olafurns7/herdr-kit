@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use rustix::fs::{FlockOperation, flock};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
@@ -34,6 +35,9 @@ pub struct Request {
     // A consumed stop claim stays with this ticket, preventing eviction cascades.
     #[serde(default)]
     pub stop_claimed_by: Option<String>,
+    /// Milliseconds in the queue by wait reason, for the admit event.
+    #[serde(default)]
+    pub held_ms: BTreeMap<String, u64>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Holder {
