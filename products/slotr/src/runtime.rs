@@ -105,6 +105,7 @@ pub fn run(args: Run, cfg: &Config) -> Result<i32> {
             since: manager::now(),
             seen_at: manager::now(),
             stop_claimed_by: None,
+            held_ms: BTreeMap::new(),
         });
         Ok((seq, ticket))
     })?;
@@ -132,6 +133,11 @@ pub fn run(args: Run, cfg: &Config) -> Result<i32> {
                         .iter_mut()
                         .find(|q| q.enqueue_seq == seq)
                         .ok_or_else(|| anyhow::anyhow!("ticket disappeared"))?;
+                    // The time since the last poll belongs to the reason that poll found.
+                    if let Some(reason) = previous {
+                        *q.held_ms.entry(String::from(reason)).or_default() +=
+                            ((now - q.seen_at) * 1000.0).max(0.0) as u64;
+                    }
                     q.seen_at = now;
                     let policy = policy::read()?;
                     policy.refresh(s, cfg);

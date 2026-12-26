@@ -167,6 +167,7 @@ pub fn env_name(name: &str) -> bool {
 pub struct Admission {
     pub reserve_mib: u64,
     pub psi_full_avg60_max: f64,
+    pub psi_below_available_mib: u64,
     pub load1_per_core_max: f64,
     pub recovery_healthy_seconds: f64,
     pub queue_poll_ms: u64,
